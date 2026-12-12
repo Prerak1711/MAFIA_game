@@ -1,0 +1,750 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Home,
+  Settings,
+  Trophy,
+  User,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {
+  TIMER_PRESETS,
+  type ChatChannel,
+  type ClientGameSnapshot,
+  type GameHistoryEntry,
+  type GamePhase,
+  type LeaderboardEntry,
+  type NightActionKind,
+  type PlayerStats,
+  type Profile,
+  type ReactionBroadcast,
+  type TimerPreset,
+} from './shared/types';
+import {
+  MafiaRealtimeClient,
+  getOrCreateSessionUserId,
+  mafiaApi,
+} from './services/api';
+import { audioEngine, type AudioSettings } from './services/audio';
+import { MafiaEmblem } from './components/DesignSystem';
+import { OnboardingScreen, SplashScreen } from './screens/SplashAndOnboarding';
+import {
+  CreateRoomScreen,
+  HomeScreen,
+  JoinRoomScreen,
+  LobbyScreen,
+} from './screens/HomeAndRoomScreens';
+import {
+  EliminationScreen,
+  MorningAndDiscussionScreen,
+  NightScreen,
+  ResultsScreen,
+  RoleRevealScreen,
+  VotingScreen,
+} from './screens/GamePhaseScreens';
+import {
+  LeaderboardScreen,
+  ProfileScreen,
+  SettingsScreen,
+} from './screens/MetaScreens';
+
+type AppTab = 'home' | 'leaderboard' | 'profile' | 'settings';
+type ShellView = 'splash' | 'onboarding' | 'tabs' | 'create_room' | 'join_room';
+
+const AUDIO_STORAGE_KEY = 'mafia_audio_settings_v1';
+
+function loadAudioSettings(): AudioSettings {
+  try {
+    const raw = localStorage.getItem(AUDIO_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AudioSettings>;
+      return {
+        soundEnabled: parsed.soundEnabled ?? true,
+        musicEnabled: parsed.musicEnabled ?? false,
+        hapticsEnabled: parsed.hapticsEnabled ?? true,
+      };
+    }
+  } catch {
+    // Ignore
+  }
+  return { soundEnabled: true, musicEnabled: false, hapticsEnabled: true };
+}
+
+export default function App() {
+  const userId = getOrCreateSessionUserId();
+  const params = new URLSearchParams(window.location.search);
+  const autoStart = params.get('autostart') === '1';
+  const inviteCodeParam = params.get('join') ?? '';
+
+  const [booting, setBooting] = useState(true);
+  const [view, setView] = useState<ShellView>(autoStart ? 'tabs' : 'splash');
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
+
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [stats, setStats] = useState<PlayerStats>({
+    user_id: userId,
+    games_played: 0,
+    wins: 0,
+    wins_as_mafia: 0,
+    wins_as_town: 0,
+    kills: 0,
+    correct_votes: 0,
+  });
+  const [history, setHistory] = useState<GameHistoryEntry[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+
+  const [snapshot, setSnapshot] = useState<ClientGameSnapshot | null>(null);
+  const [reactions, setReactions] = useState<ReactionBroadcast[]>([]);
+  const [wsConnected, setWsConnected] = useState(true);
+  const [toast, setToast] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
+
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(loadAudioSettings);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [nowMs, setNowMs] = useState(Date.now());
+
+  const prevPhaseRef = useRef<GamePhase | null>(null);
+  const advanceCalledKeyRef = useRef<string | null>(null);
+
+  const showToast = useCallback((message: string, kind: 'error' | 'info' = 'info') => {
+    setToast({ kind, message });
+    if (kind === 'error') audioEngine.play('error');
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(id);
+  }, [toast]);
+
+  useEffect(() => {
+    audioEngine.configure(audioSettings);
+    try {
+      localStorage.setItem(AUDIO_STORAGE_KEY, JSON.stringify(audioSettings));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [audioSettings]);
+
+  const refreshMeta = useCallback(async () => {
+    try {
+      const [profRes, lbRes] = await Promise.all([
+        mafiaApi.getProfile(),
+        mafiaApi.getLeaderboard(),
+      ]);
+      setProfile(profRes.profile);
+      setStats(profRes.stats);
+      setHistory(profRes.history);
+      setLeaderboard(lbRes.leaderboard);
+      return profRes.profile;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const applySnapshot = useCallback((next: ClientGameSnapshot) => {
+    setSnapshot(next);
+    if (next.game?.server_time) {
+      setServerOffsetMs(next.game.server_time - Date.now());
+    }
+  }, []);
+
+  // Bootstrap session + active game reconnect + WebSocket realtime
+  useEffect(() => {
+    let mounted = true;
+
+    const init = async () => {
+      try {
+        const prof = await refreshMeta();
+        const activeRes = await mafiaApi.getActiveGame();
+        if (!mounted) return;
+        applySnapshot(activeRes.snapshot);
+
+        if (autoStart) {
+          if (!prof) {
+            setView('onboarding');
+          } else if (inviteCodeParam && !activeRes.snapshot.room) {
+            setView('join_room');
+          } else {
+            setView('tabs');
+          }
+        }
+      } finally {
+        if (mounted) setBooting(false);
+      }
+    };
+    init();
+
+    const rt = new MafiaRealtimeClient({
+      onSnapshot: (snap) => {
+        if (!mounted) return;
+        applySnapshot(snap);
+      },
+      onReaction: (reaction) => {
+        if (!mounted) return;
+        setReactions((prev) => [...prev.slice(-8), reaction]);
+      },
+      onKicked: () => {
+        if (!mounted) return;
+        setSnapshot(null);
+        setView('tabs');
+        showToast('You were removed from the lobby by the host.', 'error');
+      },
+      onConnectionChange: (connected) => {
+        if (!mounted) return;
+        setWsConnected(connected);
+        if (connected) {
+          mafiaApi
+            .getActiveGame()
+            .then((res) => mounted && applySnapshot(res.snapshot))
+            .catch(() => {});
+        }
+      },
+    });
+    const connectTimer = window.setTimeout(() => {
+      if (mounted) rt.connect();
+    }, 50);
+
+    return () => {
+      mounted = false;
+      window.clearTimeout(connectTimer);
+      rt.disconnect();
+    };
+  }, [applySnapshot, autoStart, inviteCodeParam, refreshMeta, showToast]);
+
+  // 250ms clock for crisp countdown ring + client-side idempotent advance_phase fallback (§5.2)
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const activeRoom = snapshot?.room ?? null;
+  const activeGame = snapshot?.game ?? null;
+  const currentPhase: GamePhase | null = activeGame?.phase ?? null;
+
+  useEffect(() => {
+    if (!activeGame || activeGame.status !== 'playing') return;
+    const syncedNow = nowMs + serverOffsetMs;
+    const key = `${activeGame.id}:${activeGame.day_number}:${activeGame.phase}`;
+    if (syncedNow >= activeGame.phase_ends_at + 400 && advanceCalledKeyRef.current !== key) {
+      advanceCalledKeyRef.current = key;
+      mafiaApi
+        .advancePhase(activeGame.id, activeGame.phase)
+        .then((res) => applySnapshot(res.snapshot))
+        .catch(() => {});
+    }
+  }, [activeGame, applySnapshot, nowMs, serverOffsetMs]);
+
+  // Phase transition sound effects & stats refresh on game_over
+  useEffect(() => {
+    if (currentPhase && currentPhase !== prevPhaseRef.current) {
+      if (currentPhase === 'night') audioEngine.play('night');
+      else if (currentPhase === 'morning') audioEngine.play('morning');
+      else if (currentPhase === 'elimination') audioEngine.play('eliminate');
+      else if (currentPhase === 'game_over') {
+        const won =
+          snapshot?.my_role && activeGame?.winner
+            ? snapshot.my_role.team === activeGame.winner
+            : false;
+        audioEngine.play(won ? 'victory' : 'defeat');
+        refreshMeta();
+      }
+    }
+    prevPhaseRef.current = currentPhase;
+  }, [activeGame?.winner, currentPhase, refreshMeta, snapshot?.my_role]);
+
+  // Sync document.body.dataset.state for testability & shell hygiene
+  useEffect(() => {
+    if (activeGame) {
+      document.body.dataset.state =
+        activeGame.phase === 'game_over' ? 'gameover' : 'playing';
+    } else if (activeRoom) {
+      document.body.dataset.state = 'lobby';
+    } else if (view === 'splash') {
+      document.body.dataset.state = 'title';
+    } else {
+      document.body.dataset.state = 'menu';
+    }
+  }, [activeGame, activeRoom, view]);
+
+  const handleEnterFromSplash = () => {
+    if (activeRoom) {
+      setView('tabs');
+      return;
+    }
+    if (!profile) {
+      setView('onboarding');
+      return;
+    }
+    if (inviteCodeParam) {
+      setView('join_room');
+    } else {
+      setView('tabs');
+    }
+  };
+
+  const handleCompleteOnboarding = async (username: string, avatarId: number) => {
+    const res = await mafiaApi.saveProfile(username, avatarId);
+    setProfile(res.profile);
+    await refreshMeta();
+    setView(inviteCodeParam ? 'join_room' : 'tabs');
+  };
+
+  const handleCreateRoom = async (preset: TimerPreset, revealRoleOnDeath: boolean) => {
+    try {
+      const res = await mafiaApi.createRoom(preset, revealRoleOnDeath);
+      applySnapshot(res.snapshot);
+      setView('tabs');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to create room.', 'error');
+    }
+  };
+
+  const handleQuickSoloMatch = async () => {
+    try {
+      const createRes = await mafiaApi.createRoom('fast', true);
+      const roomId = createRes.snapshot.room?.id;
+      if (roomId) {
+        const botRes = await mafiaApi.addBots(roomId, 4);
+        applySnapshot(botRes.snapshot);
+        showToast('5-player solo lobby ready. Press Start Game when ready.');
+      }
+      setView('tabs');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to prepare solo lobby.', 'error');
+    }
+  };
+
+  const handleJoinRoom = async (code: string) => {
+    const res = await mafiaApi.joinRoom(code);
+    applySnapshot(res.snapshot);
+    setView('tabs');
+  };
+
+  const handleLeaveRoom = async () => {
+    if (!activeRoom) return;
+    try {
+      await mafiaApi.leaveRoom(activeRoom.id);
+      setSnapshot(null);
+      setReactions([]);
+      setView('tabs');
+      setActiveTab('home');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to leave room.', 'error');
+    }
+  };
+
+  // Calculate remaining countdown seconds for active phase
+  const totalPhaseSeconds = (() => {
+    if (!activeGame) return 30;
+    const durations = activeRoom?.settings.durations ?? TIMER_PRESETS.normal;
+    switch (activeGame.phase) {
+      case 'role_reveal':
+        return durations.role_reveal;
+      case 'night':
+        return durations.night;
+      case 'morning':
+        return durations.morning;
+      case 'discussion':
+        return durations.discussion;
+      case 'voting':
+        return durations.voting;
+      case 'elimination':
+        return durations.elimination;
+      default:
+        return 30;
+    }
+  })();
+
+  const remainingSeconds = activeGame
+    ? Math.max(0, (activeGame.phase_ends_at - (nowMs + serverOffsetMs)) / 1000)
+    : 0;
+
+  // 1. Splash screen (unless already inside an active room/game)
+  if (view === 'splash' && !activeRoom) {
+    return <SplashScreen onEnter={handleEnterFromSplash} loading={booting} />;
+  }
+
+  // 2. Onboarding screen
+  if (view === 'onboarding' && !activeRoom) {
+    return (
+      <OnboardingScreen
+        initialUsername={profile?.username ?? ''}
+        initialAvatarId={profile?.avatar_id ?? 0}
+        onComplete={handleCompleteOnboarding}
+      />
+    );
+  }
+
+  // 3. Full-screen In-Game Phase Routes (driven strictly by games.phase — no back button)
+  if (activeRoom && activeGame && snapshot) {
+    const common = {
+      snapshot,
+      currentUserId: userId,
+      remainingSeconds,
+      totalPhaseSeconds,
+    };
+
+    return (
+      <div className="min-h-screen bg-[#0E0E11] relative">
+        {!wsConnected && (
+          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#2A151B] border border-[#E0243F] text-xs text-[#F2F2F2] flex items-center gap-2 shadow-lg">
+            <WifiOff className="w-4 h-4 text-[#E0243F]" />
+            Connection interrupted — reconnecting automatically…
+          </div>
+        )}
+
+        {toast && (
+          <div
+            role="status"
+            className={`fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
+              toast.kind === 'error'
+                ? 'bg-[#2A1217] border-[#F85149] text-[#F2F2F2]'
+                : 'bg-[#1F1F26] border-[#D4AF37]/60 text-[#F2F2F2]'
+            }`}
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 text-[#F1D98C]" />
+            <span>{toast.message}</span>
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={() => setToast(null)}
+              className="ml-auto text-[#A0A0AB] hover:text-[#F2F2F2] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {activeGame.phase === 'role_reveal' && <RoleRevealScreen {...common} />}
+
+        {activeGame.phase === 'night' && (
+          <NightScreen
+            {...common}
+            onSubmitNightAction={async (action: NightActionKind, targetId: string) => {
+              try {
+                const res = await mafiaApi.submitNightAction(
+                  activeGame.id,
+                  action,
+                  targetId
+                );
+                applySnapshot(res.snapshot);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Action rejected.', 'error');
+              }
+            }}
+            onSendMessage={async (channel: ChatChannel, body: string) => {
+              try {
+                await mafiaApi.sendMessage(activeGame.id, channel, body);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Unable to send.', 'error');
+              }
+            }}
+          />
+        )}
+
+        {(activeGame.phase === 'morning' || activeGame.phase === 'discussion') && (
+          <MorningAndDiscussionScreen
+            {...common}
+            reactions={reactions}
+            onSendMessage={async (channel: ChatChannel, body: string) => {
+              try {
+                await mafiaApi.sendMessage(activeGame.id, channel, body);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Unable to send.', 'error');
+              }
+            }}
+            onSendReaction={async (emoji: string) => {
+              try {
+                await mafiaApi.sendReaction(activeRoom.id, emoji);
+              } catch {
+                // Ignore
+              }
+            }}
+            onMarkReadyToVote={async () => {
+              try {
+                const res = await mafiaApi.markDiscussionReady(activeGame.id);
+                applySnapshot(res.snapshot);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Unable to proceed.', 'error');
+              }
+            }}
+          />
+        )}
+
+        {activeGame.phase === 'voting' && (
+          <VotingScreen
+            {...common}
+            onCastVote={async (targetId: string | null) => {
+              try {
+                audioEngine.play('vote');
+                const res = await mafiaApi.castVote(activeGame.id, targetId);
+                applySnapshot(res.snapshot);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Vote rejected.', 'error');
+              }
+            }}
+          />
+        )}
+
+        {activeGame.phase === 'elimination' && <EliminationScreen {...common} />}
+
+        {activeGame.phase === 'game_over' && (
+          <ResultsScreen
+            snapshot={snapshot}
+            currentUserId={userId}
+            onPlayAgain={async () => {
+              try {
+                const res = await mafiaApi.playAgain(activeRoom.id);
+                applySnapshot(res.snapshot);
+                setReactions([]);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Unable to restart.', 'error');
+              }
+            }}
+            onLeaveRoom={handleLeaveRoom}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // 4. Lobby Screen (in room, waiting to start)
+  if (activeRoom && snapshot) {
+    return (
+      <div className="min-h-screen bg-[#0E0E11] relative">
+        {toast && (
+          <div
+            role="status"
+            className={`fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
+              toast.kind === 'error'
+                ? 'bg-[#2A1217] border-[#F85149] text-[#F2F2F2]'
+                : 'bg-[#1F1F26] border-[#D4AF37]/60 text-[#F2F2F2]'
+            }`}
+          >
+            <span>{toast.message}</span>
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={() => setToast(null)}
+              className="ml-auto text-[#A0A0AB] hover:text-[#F2F2F2] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        <LobbyScreen
+          room={activeRoom}
+          members={snapshot.members}
+          currentUserId={userId}
+          onToggleReady={async (ready) => {
+            try {
+              const res = await mafiaApi.setReady(activeRoom.id, ready);
+              applySnapshot(res.snapshot);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to update ready.', 'error');
+            }
+          }}
+          onKick={async (targetId) => {
+            try {
+              const res = await mafiaApi.kickMember(activeRoom.id, targetId);
+              applySnapshot(res.snapshot);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to kick player.', 'error');
+            }
+          }}
+          onAddBots={async (count) => {
+            try {
+              const res = await mafiaApi.addBots(activeRoom.id, count);
+              applySnapshot(res.snapshot);
+              showToast(`Added ${res.added} bot ${res.added === 1 ? 'player' : 'players'}.`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to add bots.', 'error');
+            }
+          }}
+          onUpdateSettings={async (patch) => {
+            try {
+              const res = await mafiaApi.updateSettings(activeRoom.id, patch);
+              applySnapshot(res.snapshot);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to update settings.', 'error');
+            }
+          }}
+          onStartGame={async () => {
+            try {
+              const res = await mafiaApi.startGame(activeRoom.id);
+              applySnapshot(res.snapshot);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Cannot start game yet.', 'error');
+            }
+          }}
+          onLeaveRoom={handleLeaveRoom}
+          onNotify={(msg) => showToast(msg, 'info')}
+        />
+      </div>
+    );
+  }
+
+  // 5. Out-of-Game Shell (Home, Create Room, Join Room, Leaderboard, Profile, Settings)
+  const effectiveProfile: Profile = profile ?? {
+    id: userId,
+    username: 'Guest',
+    avatar_id: 0,
+    created_at: new Date().toISOString(),
+  };
+
+  const navItems: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'home', label: 'Home', icon: Home },
+    { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
+    { id: 'profile', label: 'Profile', icon: User },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#0E0E11] flex flex-col md:flex-row">
+      {/* Desktop Left Navigation Rail */}
+      <aside className="hidden md:flex md:w-60 md:flex-col md:shrink-0 bg-[#131318] border-r border-[#23232E] p-6 justify-between">
+        <div className="space-y-8">
+          <MafiaEmblem compact />
+          <nav aria-label="Main navigation" className="space-y-1.5">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = view === 'tabs' && activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setView('tabs');
+                    setActiveTab(item.id);
+                    if (item.id === 'leaderboard' || item.id === 'profile') {
+                      refreshMeta();
+                    }
+                  }}
+                  className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#261218] text-[#F2F2F2] border border-[#D4AF37]/40'
+                      : 'text-[#A0A0AB] hover:text-[#F2F2F2] hover:bg-[#1B1B22]'
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 ${isActive ? 'text-[#D4AF37]' : ''}`} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <p className="text-xs text-[#5A5A66]">
+          Server-authoritative Mafia · 5–15 players
+        </p>
+      </aside>
+
+      {/* Main Content Viewport */}
+      <main className="flex-1 min-w-0 pb-20 md:pb-0">
+        {toast && (
+          <div
+            role="status"
+            className={`fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
+              toast.kind === 'error'
+                ? 'bg-[#2A1217] border-[#F85149] text-[#F2F2F2]'
+                : 'bg-[#1F1F26] border-[#D4AF37]/60 text-[#F2F2F2]'
+            }`}
+          >
+            <span>{toast.message}</span>
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={() => setToast(null)}
+              className="ml-auto text-[#A0A0AB] hover:text-[#F2F2F2] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {view === 'create_room' && (
+          <CreateRoomScreen
+            onBack={() => setView('tabs')}
+            onCreate={handleCreateRoom}
+          />
+        )}
+
+        {view === 'join_room' && (
+          <JoinRoomScreen
+            initialCode={inviteCodeParam}
+            onBack={() => setView('tabs')}
+            onJoin={handleJoinRoom}
+          />
+        )}
+
+        {view === 'tabs' && activeTab === 'home' && (
+          <HomeScreen
+            profile={effectiveProfile}
+            stats={stats}
+            recentGame={history[0] ?? null}
+            onCreateRoom={() => setView('create_room')}
+            onJoinRoom={() => setView('join_room')}
+            onQuickSoloMatch={handleQuickSoloMatch}
+            onOpenRules={() => setActiveTab('settings')}
+          />
+        )}
+
+        {view === 'tabs' && activeTab === 'leaderboard' && (
+          <LeaderboardScreen entries={leaderboard} currentUserId={userId} />
+        )}
+
+        {view === 'tabs' && activeTab === 'profile' && (
+          <ProfileScreen
+            profile={effectiveProfile}
+            stats={stats}
+            history={history}
+            onSaveProfile={async (username, avatarId) => {
+              const res = await mafiaApi.saveProfile(username, avatarId);
+              setProfile(res.profile);
+              await refreshMeta();
+            }}
+          />
+        )}
+
+        {view === 'tabs' && activeTab === 'settings' && (
+          <SettingsScreen
+            audioSettings={audioSettings}
+            onUpdateAudio={setAudioSettings}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation (compact <= 64px height, strictly under 15% cap) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-[#131318] border-t border-[#23232E] grid grid-cols-4"
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const isActive = view === 'tabs' && activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setView('tabs');
+                setActiveTab(item.id);
+                if (item.id === 'leaderboard' || item.id === 'profile') {
+                  refreshMeta();
+                }
+              }}
+              className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer ${
+                isActive ? 'text-[#D4AF37]' : 'text-[#A0A0AB]'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}

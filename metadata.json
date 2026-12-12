@@ -1,0 +1,5 @@
+{
+  "name": "MAFIA — Online Social Deduction",
+  "description": "Private-room multiplayer Mafia social deduction game for 5–15 players with secret roles, server-authoritative phases, private channels, voting, and match history.",
+  "requestFramePermissions": []
+}

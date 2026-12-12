@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-timer: "Oswald", "Plus Jakarta Sans", sans-serif;
+
+  --color-obsidian: #0E0E11;
+  --color-surface: #17171C;
+  --color-elevated: #1F1F26;
+  --color-crimson: #B3122B;
+  --color-crimson-bright: #E0243F;
+  --color-crimson-dark: #7A0C1E;
+  --color-gold: #D4AF37;
+  --color-gold-soft: #F1D98C;
+  --color-ink: #F2F2F2;
+  --color-ink-muted: #A0A0AB;
+  --color-ink-disabled: #5A5A66;
+  --color-alive: #3FB950;
+  --color-dead: #6B6B75;
+  --color-warning: #E3A008;
+  --color-danger: #F85149;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #0E0E11;
+    color: #F2F2F2;
+    font-family: var(--font-sans);
+    letter-spacing: 0.01em;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .font-timer {
+    font-family: var(--font-timer);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Role Reveal 3D Card Flip */
+.perspective-1200 {
+  perspective: 1200px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+/* Shimmer & Ash Dissolve Animations */
+@keyframes goldShimmer {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+.animate-gold-shimmer {
+  animation: goldShimmer 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes ashDrift {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: grayscale(0);
+  }
+  100% {
+    opacity: 0.45;
+    transform: translateY(-6px) scale(0.96);
+    filter: grayscale(1) contrast(1.15);
+  }
+}
+
+.animate-ash-dissolve {
+  animation: ashDrift 1.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes fadeInSlide {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-slide {
+  animation: fadeInSlide 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes barFill {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.animate-bar-fill {
+  transform-origin: left center;
+  animation: barFill 700ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Subtle noir scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0E0E11;
+}
+::-webkit-scrollbar-thumb {
+  background: #2C2C36;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3F3F4E;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-gold-shimmer,
+  .animate-ash-dissolve,
+  .animate-fade-slide,
+  .animate-bar-fill {
+    animation: none !important;
+  }
+}

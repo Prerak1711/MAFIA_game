@@ -1,0 +1,1501 @@
+import crypto from 'node:crypto';
+import {
+  MafiaError,
+  buildRoomSettings,
+  TIMER_PRESETS,
+  type ChatChannel,
+  type ChatMessage,
+  type ClientGameSnapshot,
+  type EliminationPayload,
+  type GameEvent,
+  type GameHistoryEntry,
+  type GamePhase,
+  type GamePlayerPublic,
+  type LeaderboardEntry,
+  type MyRolePayload,
+  type NightActionKind,
+  type NightResultPayload,
+  type PlayerStats,
+  type PrivateInvestigationResult,
+  type Profile,
+  type Role,
+  type Room,
+  type RoomMember,
+  type RoomSettings,
+  type Team,
+  type TimerPreset,
+  type VoteTallyEntry,
+  type VoteTallyPayload,
+} from '../shared/types';
+
+// Unambiguous room-code alphabet from §5.7 (no 0/O/1/I)
+export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const MIN_PLAYERS = 5;
+export const MAX_PLAYERS = 15;
+
+export interface RoleDistribution {
+  mafia_team: number;
+  godfather: number;
+  mafia: number;
+  detective: number;
+  doctor: number;
+  civilian: number;
+}
+
+/**
+ * Exact role distribution from §5.1 for N = 5..15.
+ * Mafia-team = floor(N / 3). Godfather takes 1 slot only when Mafia-team >= 2 (6+ players).
+ * Detective = 1, Doctor = 1, remaining = Civilians.
+ */
+export function getRoleDistribution(playerCount: number): RoleDistribution {
+  if (playerCount < MIN_PLAYERS || playerCount > MAX_PLAYERS) {
+    throw new MafiaError(
+      'NOT_ENOUGH_PLAYERS',
+      `Player count must be between ${MIN_PLAYERS} and ${MAX_PLAYERS}`
+    );
+  }
+  const mafiaTeam = Math.floor(playerCount / 3);
+  const godfather = mafiaTeam >= 2 ? 1 : 0;
+  const plainMafia = mafiaTeam - godfather;
+  const detective = 1;
+  const doctor = 1;
+  const civilian = playerCount - mafiaTeam - detective - doctor;
+  return {
+    mafia_team: mafiaTeam,
+    godfather,
+    mafia: plainMafia,
+    detective,
+    doctor,
+    civilian,
+  };
+}
+
+export function buildRoleDeck(playerCount: number): Role[] {
+  const dist = getRoleDistribution(playerCount);
+  const deck: Role[] = [];
+  for (let i = 0; i < dist.godfather; i++) deck.push('godfather');
+  for (let i = 0; i < dist.mafia; i++) deck.push('mafia');
+  for (let i = 0; i < dist.detective; i++) deck.push('detective');
+  for (let i = 0; i < dist.doctor; i++) deck.push('doctor');
+  for (let i = 0; i < dist.civilian; i++) deck.push('civilian');
+  return deck;
+}
+
+export function roleToTeam(role: Role): Team {
+  return role === 'mafia' || role === 'godfather' ? 'mafia' : 'town';
+}
+
+export function generateRoomCode(rng: () => number = Math.random): string {
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    const idx = Math.floor(rng() * ROOM_CODE_ALPHABET.length);
+    code += ROOM_CODE_ALPHABET[idx];
+  }
+  return code;
+}
+
+export function shuffleArray<T>(items: T[], rng: () => number = Math.random): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+interface SecretPlayerRole {
+  user_id: string;
+  role: Role;
+  team: Team;
+}
+
+interface NightActionRecord {
+  day: number;
+  actor_id: string;
+  action: NightActionKind;
+  target_id: string;
+  created_at: string;
+}
+
+interface DoctorState {
+  doctor_id: string;
+  self_protect_used: boolean;
+  last_protected_id: string | null;
+}
+
+export interface InternalGame {
+  id: string;
+  room_id: string;
+  phase: GamePhase;
+  phase_ends_at: number;
+  day_number: number;
+  status: 'playing' | 'finished' | 'abandoned';
+  winner: Team | null;
+  started_at: string;
+  ended_at: string | null;
+  players: GamePlayerPublic[];
+  events: GameEvent[];
+  // SECRET SERVER-ONLY FIELDS
+  roles: Record<string, SecretPlayerRole>;
+  night_actions: Record<string, NightActionRecord>; // keyed by `${day}:${actor_id}`
+  votes: Record<string, string | null>; // current day votes keyed by voter_id; null = skip
+  private_results: PrivateInvestigationResult[];
+  doctor_state: DoctorState | null;
+  messages: ChatMessage[];
+  discussion_ready_user_ids: string[];
+  kill_credits: Record<string, number>;
+  correct_vote_credits: Record<string, number>;
+}
+
+export interface PersistedState {
+  profiles: Record<string, Profile>;
+  stats: Record<string, PlayerStats>;
+  history: GameHistoryEntry[];
+}
+
+export interface EngineCallbacks {
+  onRoomUpdated?: (roomId: string) => void;
+  onPersist?: (state: PersistedState) => void;
+}
+
+export class MafiaGameEngine {
+  profiles = new Map<string, Profile>();
+  rooms = new Map<string, Room>();
+  roomMembers = new Map<string, RoomMember[]>();
+  games = new Map<string, InternalGame>();
+  stats = new Map<string, PlayerStats>();
+  history: GameHistoryEntry[] = [];
+
+  private rateLimitBuckets = new Map<string, number[]>();
+  private failedJoinBuckets = new Map<string, number[]>();
+  private callbacks: EngineCallbacks;
+  private nowFn: () => number;
+  private rng: () => number;
+
+  constructor(
+    callbacks: EngineCallbacks = {},
+    options: { now?: () => number; rng?: () => number; initialState?: PersistedState } = {}
+  ) {
+    this.callbacks = callbacks;
+    this.nowFn = options.now ?? (() => Date.now());
+    this.rng = options.rng ?? Math.random;
+
+    if (options.initialState) {
+      for (const p of Object.values(options.initialState.profiles ?? {})) {
+        this.profiles.set(p.id, p);
+      }
+      for (const s of Object.values(options.initialState.stats ?? {})) {
+        this.stats.set(s.user_id, s);
+      }
+      this.history = [...(options.initialState.history ?? [])];
+    }
+  }
+
+  exportPersistedState(): PersistedState {
+    const profilesObj: Record<string, Profile> = {};
+    for (const [k, v] of this.profiles.entries()) {
+      if (!v.is_bot) profilesObj[k] = v;
+    }
+    const statsObj: Record<string, PlayerStats> = {};
+    for (const [k, v] of this.stats.entries()) {
+      const prof = this.profiles.get(k);
+      if (!prof?.is_bot) statsObj[k] = v;
+    }
+    return {
+      profiles: profilesObj,
+      stats: statsObj,
+      history: this.history.slice(-250),
+    };
+  }
+
+  private persist(): void {
+    this.callbacks.onPersist?.(this.exportPersistedState());
+  }
+
+  private notifyRoom(roomId: string): void {
+    this.callbacks.onRoomUpdated?.(roomId);
+  }
+
+  // Rate limit: max 10 RPC calls / 10 s per user (§5.7)
+  checkRateLimit(userId: string, maxCalls = 10, windowMs = 10_000): void {
+    const profile = this.profiles.get(userId);
+    if (profile?.is_bot) return;
+    const now = this.nowFn();
+    const bucket = (this.rateLimitBuckets.get(userId) ?? []).filter(
+      (ts) => now - ts < windowMs
+    );
+    if (bucket.length >= maxCalls) {
+      throw new MafiaError('RATE_LIMITED', 'Too many actions. Please wait a moment.');
+    }
+    bucket.push(now);
+    this.rateLimitBuckets.set(userId, bucket);
+  }
+
+  private recordFailedJoin(userId: string): void {
+    const now = this.nowFn();
+    const bucket = (this.failedJoinBuckets.get(userId) ?? []).filter(
+      (ts) => now - ts < 60_000
+    );
+    bucket.push(now);
+    this.failedJoinBuckets.set(userId, bucket);
+  }
+
+  private checkJoinThrottle(userId: string): void {
+    const now = this.nowFn();
+    const bucket = (this.failedJoinBuckets.get(userId) ?? []).filter(
+      (ts) => now - ts < 60_000
+    );
+    if (bucket.length >= 10) {
+      throw new MafiaError(
+        'RATE_LIMITED',
+        'Too many failed room code attempts. Please wait a minute.'
+      );
+    }
+  }
+
+  upsertProfile(
+    userId: string,
+    username: string,
+    avatarId: number,
+    isBot = false
+  ): Profile {
+    const cleaned = username.trim().slice(0, 20);
+    if (cleaned.length < 2) {
+      throw new MafiaError('INVALID_USERNAME', 'Username must be at least 2 characters.');
+    }
+    const clampedAvatar = Math.max(0, Math.min(11, Math.floor(avatarId)));
+    const existing = this.profiles.get(userId);
+    const profile: Profile = {
+      id: userId,
+      username: cleaned,
+      avatar_id: clampedAvatar,
+      is_bot: isBot,
+      created_at: existing?.created_at ?? new Date(this.nowFn()).toISOString(),
+    };
+    this.profiles.set(userId, profile);
+    if (!this.stats.has(userId) && !isBot) {
+      this.stats.set(userId, {
+        user_id: userId,
+        games_played: 0,
+        wins: 0,
+        wins_as_mafia: 0,
+        wins_as_town: 0,
+        kills: 0,
+        correct_votes: 0,
+      });
+    }
+
+    // Update name/avatar in any room member or active game player entry
+    for (const [roomId, members] of this.roomMembers.entries()) {
+      let changed = false;
+      for (const m of members) {
+        if (m.user_id === userId) {
+          m.username = profile.username;
+          m.avatar_id = profile.avatar_id;
+          changed = true;
+        }
+      }
+      if (changed) this.notifyRoom(roomId);
+    }
+
+    if (!isBot) this.persist();
+    return profile;
+  }
+
+  getProfile(userId: string): Profile | null {
+    return this.profiles.get(userId) ?? null;
+  }
+
+  getPlayerStats(userId: string): PlayerStats {
+    return (
+      this.stats.get(userId) ?? {
+        user_id: userId,
+        games_played: 0,
+        wins: 0,
+        wins_as_mafia: 0,
+        wins_as_town: 0,
+        kills: 0,
+        correct_votes: 0,
+      }
+    );
+  }
+
+  getPlayerHistory(userId: string): GameHistoryEntry[] {
+    return this.history
+      .filter((h) => h.user_id === userId)
+      .sort((a, b) => b.ended_at.localeCompare(a.ended_at));
+  }
+
+  getLeaderboard(limit = 50): LeaderboardEntry[] {
+    const entries: Array<Omit<LeaderboardEntry, 'rank'>> = [];
+    for (const [userId, st] of this.stats.entries()) {
+      const profile = this.profiles.get(userId);
+      if (!profile || profile.is_bot) continue;
+      const winRate = st.games_played > 0 ? st.wins / st.games_played : 0;
+      entries.push({
+        user_id: userId,
+        username: profile.username,
+        avatar_id: profile.avatar_id,
+        games_played: st.games_played,
+        wins: st.wins,
+        win_rate: Math.round(winRate * 1000) / 10,
+      });
+    }
+    entries.sort((a, b) => {
+      if (b.wins !== a.wins) return b.wins - a.wins;
+      if (b.win_rate !== a.win_rate) return b.win_rate - a.win_rate;
+      return b.games_played - a.games_played;
+    });
+    return entries.slice(0, limit).map((e, idx) => ({ ...e, rank: idx + 1 }));
+  }
+
+  findUserActiveRoom(userId: string): Room | null {
+    for (const [roomId, members] of this.roomMembers.entries()) {
+      if (members.some((m) => m.user_id === userId)) {
+        const room = this.rooms.get(roomId);
+        if (room) return room;
+      }
+    }
+    return null;
+  }
+
+  createRoom(
+    userId: string,
+    options: { timer_preset?: TimerPreset; reveal_role_on_death?: boolean } = {}
+  ): Room {
+    const profile = this.profiles.get(userId);
+    if (!profile) {
+      throw new MafiaError('INVALID_USERNAME', 'Create a profile first.');
+    }
+
+    // Leave any prior room cleanly
+    const existing = this.findUserActiveRoom(userId);
+    if (existing) {
+      this.leaveRoom(existing.id, userId);
+    }
+
+    let code = generateRoomCode(this.rng);
+    let attempts = 0;
+    while (
+      Array.from(this.rooms.values()).some((r) => r.code === code) &&
+      attempts < 30
+    ) {
+      code = generateRoomCode(this.rng);
+      attempts++;
+    }
+
+    const preset: TimerPreset =
+      options.timer_preset && options.timer_preset in TIMER_PRESETS
+        ? options.timer_preset
+        : 'normal';
+    const settings = buildRoomSettings(preset, options.reveal_role_on_death ?? true);
+
+    const room: Room = {
+      id: crypto.randomUUID(),
+      code,
+      host_user_id: userId,
+      status: 'lobby',
+      settings,
+      created_at: new Date(this.nowFn()).toISOString(),
+      active_game_id: null,
+    };
+
+    const now = this.nowFn();
+    const hostMember: RoomMember = {
+      room_id: room.id,
+      user_id: userId,
+      username: profile.username,
+      avatar_id: profile.avatar_id,
+      is_bot: Boolean(profile.is_bot),
+      is_ready: true, // Host is implicitly ready
+      is_connected: true,
+      last_seen: now,
+      joined_at: now,
+    };
+
+    this.rooms.set(room.id, room);
+    this.roomMembers.set(room.id, [hostMember]);
+    this.notifyRoom(room.id);
+    return room;
+  }
+
+  joinRoom(userId: string, rawCode: string): Room {
+    this.checkJoinThrottle(userId);
+    const profile = this.profiles.get(userId);
+    if (!profile) {
+      throw new MafiaError('INVALID_USERNAME', 'Create a profile first.');
+    }
+
+    const code = rawCode.trim().toUpperCase();
+    const room = Array.from(this.rooms.values()).find((r) => r.code === code);
+    if (!room) {
+      this.recordFailedJoin(userId);
+      throw new MafiaError('ROOM_NOT_FOUND', 'No room matches that 6-character code.');
+    }
+
+    const members = this.roomMembers.get(room.id) ?? [];
+    const existingMember = members.find((m) => m.user_id === userId);
+    if (existingMember) {
+      existingMember.is_connected = true;
+      existingMember.last_seen = this.nowFn();
+      this.notifyRoom(room.id);
+      return room;
+    }
+
+    if (room.status !== 'lobby') {
+      throw new MafiaError('WRONG_PHASE', 'This room already started a match.');
+    }
+    if (members.length >= MAX_PLAYERS) {
+      throw new MafiaError('ROOM_FULL', 'Room is full (maximum 15 players).');
+    }
+
+    // Leave any other room first
+    const otherRoom = this.findUserActiveRoom(userId);
+    if (otherRoom && otherRoom.id !== room.id) {
+      this.leaveRoom(otherRoom.id, userId);
+    }
+
+    const now = this.nowFn();
+    members.push({
+      room_id: room.id,
+      user_id: userId,
+      username: profile.username,
+      avatar_id: profile.avatar_id,
+      is_bot: Boolean(profile.is_bot),
+      is_ready: Boolean(profile.is_bot),
+      is_connected: true,
+      last_seen: now,
+      joined_at: now,
+    });
+    this.roomMembers.set(room.id, members);
+    this.notifyRoom(room.id);
+    return room;
+  }
+
+  leaveRoom(roomId: string, userId: string): void {
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+    const members = this.roomMembers.get(roomId) ?? [];
+    const idx = members.findIndex((m) => m.user_id === userId);
+    if (idx === -1) return;
+
+    members.splice(idx, 1);
+
+    // If only bots or nobody remains, clean up room
+    const remainingHumans = members.filter((m) => !m.is_bot);
+    if (members.length === 0 || (remainingHumans.length === 0 && room.status === 'lobby')) {
+      this.roomMembers.delete(roomId);
+      if (room.active_game_id) {
+        this.games.delete(room.active_game_id);
+      }
+      this.rooms.delete(roomId);
+      return;
+    }
+
+    // Host migration (§5.6)
+    if (room.host_user_id === userId) {
+      const nextHost = this.selectNextHost(members);
+      if (nextHost) {
+        const oldHost = room.host_user_id;
+        room.host_user_id = nextHost.user_id;
+        nextHost.is_ready = true;
+        if (room.active_game_id) {
+          const game = this.games.get(room.active_game_id);
+          if (game) {
+            this.pushEvent(game, 'host_change', {
+              old_host_id: oldHost,
+              new_host_id: nextHost.user_id,
+            });
+          }
+        }
+      }
+    }
+
+    this.notifyRoom(roomId);
+  }
+
+  private selectNextHost(members: RoomMember[]): RoomMember | null {
+    const connectedHumans = members
+      .filter((m) => !m.is_bot && m.is_connected)
+      .sort((a, b) => a.joined_at - b.joined_at);
+    if (connectedHumans.length > 0) return connectedHumans[0];
+    const anyHumans = members
+      .filter((m) => !m.is_bot)
+      .sort((a, b) => a.joined_at - b.joined_at);
+    if (anyHumans.length > 0) return anyHumans[0];
+    const anyMember = [...members].sort((a, b) => a.joined_at - b.joined_at);
+    return anyMember[0] ?? null;
+  }
+
+  setReady(roomId: string, userId: string, ready: boolean): void {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new MafiaError('ROOM_NOT_FOUND');
+    if (room.status !== 'lobby') throw new MafiaError('WRONG_PHASE');
+    const members = this.roomMembers.get(roomId) ?? [];
+    const member = members.find((m) => m.user_id === userId);
+    if (!member) throw new MafiaError('NOT_IN_ROOM');
+    member.is_ready = member.user_id === room.host_user_id ? true : ready;
+    this.notifyRoom(roomId);
+  }
+
+  kickMember(roomId: string, hostId: string, targetUserId: string): void {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new MafiaError('ROOM_NOT_FOUND');
+    if (room.host_user_id !== hostId) throw new MafiaError('NOT_HOST');
+    if (room.status !== 'lobby') throw new MafiaError('WRONG_PHASE');
+    if (hostId === targetUserId) throw new MafiaError('INVALID_TARGET');
+    const members = this.roomMembers.get(roomId) ?? [];
+    const idx = members.findIndex((m) => m.user_id === targetUserId);
+    if (idx === -1) throw new MafiaError('INVALID_TARGET');
+    members.splice(idx, 1);
+    this.notifyRoom(roomId);
+  }
+
+  updateRoomSettings(
+    roomId: string,
+    hostId: string,
+    patch: { timer_preset?: TimerPreset; reveal_role_on_death?: boolean }
+  ): RoomSettings {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new MafiaError('ROOM_NOT_FOUND');
+    if (room.host_user_id !== hostId) throw new MafiaError('NOT_HOST');
+    if (room.status !== 'lobby') throw new MafiaError('WRONG_PHASE');
+
+    const preset =
+      patch.timer_preset && patch.timer_preset in TIMER_PRESETS
+        ? patch.timer_preset
+        : room.settings.timer_preset;
+    const reveal =
+      typeof patch.reveal_role_on_death === 'boolean'
+        ? patch.reveal_role_on_death
+        : room.settings.reveal_role_on_death;
+
+    room.settings = buildRoomSettings(preset, reveal);
+    this.notifyRoom(roomId);
+    return room.settings;
+  }
+
+  heartbeat(roomId: string, userId: string, isConnected = true): void {
+    const members = this.roomMembers.get(roomId);
+    if (!members) return;
+    const member = members.find((m) => m.user_id === userId);
+    if (!member) return;
+    const wasConnected = member.is_connected;
+    member.is_connected = isConnected;
+    member.last_seen = this.nowFn();
+
+    const room = this.rooms.get(roomId);
+    if (room?.active_game_id) {
+      const game = this.games.get(room.active_game_id);
+      const gp = game?.players.find((p) => p.user_id === userId);
+      if (gp) gp.is_connected = isConnected;
+    }
+
+    if (wasConnected !== isConnected) {
+      this.notifyRoom(roomId);
+    }
+  }
+
+  startGame(roomId: string, hostId: string): InternalGame {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new MafiaError('ROOM_NOT_FOUND');
+    if (room.host_user_id !== hostId) throw new MafiaError('NOT_HOST');
+    if (room.status !== 'lobby') throw new MafiaError('WRONG_PHASE');
+
+    const members = this.roomMembers.get(roomId) ?? [];
+    if (members.length < MIN_PLAYERS || members.length > MAX_PLAYERS) {
+      throw new MafiaError(
+        'NOT_ENOUGH_PLAYERS',
+        `Need ${MIN_PLAYERS}–${MAX_PLAYERS} players to start.`
+      );
+    }
+
+    const unready = members.filter(
+      (m) => m.user_id !== room.host_user_id && !m.is_ready
+    );
+    if (unready.length > 0) {
+      throw new MafiaError('NOT_ALL_READY', 'All players must be ready before starting.');
+    }
+
+    const deck = shuffleArray(buildRoleDeck(members.length), this.rng);
+    const orderedMembers = shuffleArray(members, this.rng);
+
+    const gameId = crypto.randomUUID();
+    const now = this.nowFn();
+
+    const roles: Record<string, SecretPlayerRole> = {};
+    const players: GamePlayerPublic[] = [];
+    let doctorId: string | null = null;
+
+    orderedMembers.forEach((m, index) => {
+      const role = deck[index];
+      const team = roleToTeam(role);
+      roles[m.user_id] = { user_id: m.user_id, role, team };
+      if (role === 'doctor') doctorId = m.user_id;
+      players.push({
+        game_id: gameId,
+        user_id: m.user_id,
+        username: m.username,
+        avatar_id: m.avatar_id,
+        is_bot: m.is_bot,
+        seat: index + 1,
+        is_alive: true,
+        is_connected: m.is_connected,
+        afk_count: 0,
+        revealed_role: null,
+        died_on_day: null,
+      });
+    });
+
+    const game: InternalGame = {
+      id: gameId,
+      room_id: room.id,
+      phase: 'role_reveal',
+      phase_ends_at: now + room.settings.durations.role_reveal * 1000,
+      day_number: 1,
+      status: 'playing',
+      winner: null,
+      started_at: new Date(now).toISOString(),
+      ended_at: null,
+      players,
+      events: [],
+      roles,
+      night_actions: {},
+      votes: {},
+      private_results: [],
+      doctor_state: doctorId
+        ? { doctor_id: doctorId, self_protect_used: false, last_protected_id: null }
+        : null,
+      messages: [],
+      discussion_ready_user_ids: [],
+      kill_credits: {},
+      correct_vote_credits: {},
+    };
+
+    room.status = 'playing';
+    room.active_game_id = game.id;
+    this.games.set(game.id, game);
+    this.notifyRoom(room.id);
+    return game;
+  }
+
+  returnToLobby(roomId: string, userId: string): Room {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new MafiaError('ROOM_NOT_FOUND');
+    const members = this.roomMembers.get(roomId) ?? [];
+    if (!members.some((m) => m.user_id === userId)) {
+      throw new MafiaError('NOT_IN_ROOM');
+    }
+    if (room.active_game_id) {
+      const game = this.games.get(room.active_game_id);
+      if (game && game.phase !== 'game_over') {
+        throw new MafiaError('WRONG_PHASE', 'Cannot return to lobby mid-game.');
+      }
+    }
+    room.status = 'lobby';
+    room.active_game_id = null;
+    for (const m of members) {
+      m.is_ready = m.user_id === room.host_user_id || m.is_bot;
+    }
+    this.notifyRoom(room.id);
+    return room;
+  }
+
+  submitNightAction(
+    gameId: string,
+    actorId: string,
+    action: NightActionKind,
+    targetId: string
+  ): void {
+    const game = this.games.get(gameId);
+    if (!game) throw new MafiaError('ROOM_NOT_FOUND');
+    if (game.phase !== 'night') {
+      throw new MafiaError('WRONG_PHASE', 'Night actions are only allowed at night.');
+    }
+
+    const actor = game.players.find((p) => p.user_id === actorId);
+    if (!actor) throw new MafiaError('NOT_IN_ROOM');
+    if (!actor.is_alive) throw new MafiaError('NOT_ALIVE');
+
+    const actorSecret = game.roles[actorId];
+    if (!actorSecret) throw new MafiaError('NOT_IN_ROOM');
+
+    const target = game.players.find((p) => p.user_id === targetId);
+    if (!target || !target.is_alive) {
+      throw new MafiaError('INVALID_TARGET', 'Target must be an alive player.');
+    }
+
+    // Validate role matches action & target rules (§5.3)
+    if (action === 'kill') {
+      if (actorSecret.team !== 'mafia') {
+        throw new MafiaError('INVALID_TARGET', 'Only Mafia members can submit a kill.');
+      }
+      if (game.roles[targetId]?.team === 'mafia') {
+        throw new MafiaError('INVALID_TARGET', 'Mafia cannot target fellow Mafia.');
+      }
+    } else if (action === 'investigate') {
+      if (actorSecret.role !== 'detective') {
+        throw new MafiaError('INVALID_TARGET', 'Only the Detective can investigate.');
+      }
+      if (targetId === actorId) {
+        throw new MafiaError('INVALID_TARGET', 'Detective cannot investigate themselves.');
+      }
+    } else if (action === 'protect') {
+      if (actorSecret.role !== 'doctor') {
+        throw new MafiaError('INVALID_TARGET', 'Only the Doctor can protect.');
+      }
+      if (game.doctor_state) {
+        if (targetId === actorId && game.doctor_state.self_protect_used) {
+          throw new MafiaError(
+            'INVALID_TARGET',
+            'Doctor may only protect themselves once per game.'
+          );
+        }
+        if (game.doctor_state.last_protected_id === targetId) {
+          throw new MafiaError(
+            'INVALID_TARGET',
+            'Doctor cannot protect the same player two nights in a row.'
+          );
+        }
+      }
+    } else {
+      throw new MafiaError('INVALID_TARGET', 'Unknown night action.');
+    }
+
+    const key = `${game.day_number}:${actorId}`;
+    game.night_actions[key] = {
+      day: game.day_number,
+      actor_id: actorId,
+      action,
+      target_id: targetId,
+      created_at: new Date(this.nowFn()).toISOString(),
+    };
+    actor.afk_count = 0;
+
+    // Early completion when all eligible alive night actors have submitted (§5.2)
+    if (this.allNightActorsSubmitted(game)) {
+      this.resolveNightAndAdvance(game);
+    } else {
+      this.notifyRoom(game.room_id);
+    }
+  }
+
+  private getEligibleNightActors(game: InternalGame): GamePlayerPublic[] {
+    return game.players.filter((p) => {
+      if (!p.is_alive) return false;
+      const role = game.roles[p.user_id]?.role;
+      return role === 'mafia' || role === 'godfather' || role === 'detective' || role === 'doctor';
+    });
+  }
+
+  private allNightActorsSubmitted(game: InternalGame): boolean {
+    const eligible = this.getEligibleNightActors(game);
+    if (eligible.length === 0) return true;
+    return eligible.every((p) => Boolean(game.night_actions[`${game.day_number}:${p.user_id}`]));
+  }
+
+  castVote(gameId: string, voterId: string, targetId: string | null): void {
+    const game = this.games.get(gameId);
+    if (!game) throw new MafiaError('ROOM_NOT_FOUND');
+    if (game.phase !== 'voting') {
+      throw new MafiaError('WRONG_PHASE', 'Voting is only open during the Voting phase.');
+    }
+
+    const voter = game.players.find((p) => p.user_id === voterId);
+    if (!voter) throw new MafiaError('NOT_IN_ROOM');
+    if (!voter.is_alive) throw new MafiaError('NOT_ALIVE');
+
+    if (targetId !== null) {
+      const target = game.players.find((p) => p.user_id === targetId);
+      if (!target || !target.is_alive) {
+        throw new MafiaError('INVALID_TARGET', 'You can only vote for an alive player.');
+      }
+    }
+
+    // Unique per (game, day, voter) — overwrites cleanly until phase ends (§5.4)
+    game.votes[voterId] = targetId;
+    voter.afk_count = 0;
+
+    const alivePlayers = game.players.filter((p) => p.is_alive);
+    const allVoted = alivePlayers.every((p) => Object.prototype.hasOwnProperty.call(game.votes, p.user_id));
+
+    if (allVoted) {
+      this.resolveVotingAndAdvance(game);
+    } else {
+      this.notifyRoom(game.room_id);
+    }
+  }
+
+  markDiscussionReady(gameId: string, userId: string): void {
+    const game = this.games.get(gameId);
+    if (!game) throw new MafiaError('ROOM_NOT_FOUND');
+    if (game.phase !== 'discussion') throw new MafiaError('WRONG_PHASE');
+    const player = game.players.find((p) => p.user_id === userId);
+    if (!player) throw new MafiaError('NOT_IN_ROOM');
+    if (!player.is_alive) throw new MafiaError('NOT_ALIVE');
+
+    if (!game.discussion_ready_user_ids.includes(userId)) {
+      game.discussion_ready_user_ids.push(userId);
+    }
+
+    // Advance immediately once all alive human players signal ready to vote
+    const aliveHumans = game.players.filter((p) => p.is_alive && !p.is_bot);
+    const allHumansReady =
+      aliveHumans.length > 0 &&
+      aliveHumans.every((p) => game.discussion_ready_user_ids.includes(p.user_id));
+
+    if (allHumansReady) {
+      this.transitionToPhase(game, 'voting');
+    } else {
+      this.notifyRoom(game.room_id);
+    }
+  }
+
+  sendMessage(
+    gameId: string,
+    senderId: string,
+    channel: ChatChannel,
+    rawBody: string
+  ): ChatMessage {
+    const game = this.games.get(gameId);
+    if (!game) throw new MafiaError('ROOM_NOT_FOUND');
+    const player = game.players.find((p) => p.user_id === senderId);
+    if (!player) throw new MafiaError('NOT_IN_ROOM');
+
+    const body = rawBody.trim().slice(0, 300);
+    if (!body) {
+      throw new MafiaError('INVALID_TARGET', 'Message cannot be empty.');
+    }
+
+    const secret = game.roles[senderId];
+
+    // Channel eligibility (§6.1 & §5.3–5.4)
+    if (channel === 'day') {
+      if (!player.is_alive) {
+        throw new MafiaError('NOT_ALIVE', 'Eliminated players must use the Dead channel.');
+      }
+      if (game.phase !== 'discussion' && game.phase !== 'morning' && game.phase !== 'voting') {
+        throw new MafiaError('WRONG_PHASE', 'Day chat is only open during the day.');
+      }
+    } else if (channel === 'mafia') {
+      if (!player.is_alive || secret?.team !== 'mafia') {
+        throw new MafiaError('INVALID_CHANNEL', 'Only alive Mafia members can use Mafia chat.');
+      }
+      if (game.phase !== 'night') {
+        throw new MafiaError('WRONG_PHASE', 'Mafia chat is only active at night.');
+      }
+    } else if (channel === 'dead') {
+      if (player.is_alive) {
+        throw new MafiaError('INVALID_CHANNEL', 'Alive players cannot post in the Dead channel.');
+      }
+    } else {
+      throw new MafiaError('INVALID_CHANNEL');
+    }
+
+    const message: ChatMessage = {
+      id: crypto.randomUUID(),
+      game_id: game.id,
+      channel,
+      sender_id: senderId,
+      sender_name: player.username,
+      sender_avatar_id: player.avatar_id,
+      body,
+      created_at: new Date(this.nowFn()).toISOString(),
+    };
+    game.messages.push(message);
+    if (game.messages.length > 250) {
+      game.messages.splice(0, game.messages.length - 250);
+    }
+    this.notifyRoom(game.room_id);
+    return message;
+  }
+
+  /**
+   * Idempotent phase advancement (§5.2).
+   * Advances only when now >= phase_ends_at (or when force=true in deterministic tests).
+   */
+  advancePhase(
+    gameId: string,
+    options: { expectedPhase?: GamePhase; force?: boolean } = {}
+  ): GamePhase {
+    const game = this.games.get(gameId);
+    if (!game) throw new MafiaError('ROOM_NOT_FOUND');
+    if (game.status !== 'playing' || game.phase === 'game_over') {
+      return game.phase;
+    }
+    if (options.expectedPhase && game.phase !== options.expectedPhase) {
+      return game.phase;
+    }
+    if (!options.force && this.nowFn() < game.phase_ends_at) {
+      return game.phase;
+    }
+
+    switch (game.phase) {
+      case 'role_reveal':
+        this.transitionToPhase(game, 'night');
+        break;
+      case 'night':
+        this.resolveNightAndAdvance(game);
+        break;
+      case 'morning':
+        this.transitionToPhase(game, 'discussion');
+        break;
+      case 'discussion':
+        this.transitionToPhase(game, 'voting');
+        break;
+      case 'voting':
+        this.resolveVotingAndAdvance(game);
+        break;
+      case 'elimination': {
+        const winner = this.checkWinCondition(game);
+        if (winner) {
+          this.finishGame(game, winner);
+        } else {
+          game.day_number += 1;
+          this.transitionToPhase(game, 'night');
+        }
+        break;
+      }
+      default:
+        break;
+    }
+
+    return game.phase;
+  }
+
+  /**
+   * Called periodically on the server (every 1s) to drive phase timers,
+   * disconnect detection, and host migration (§5.2 & §5.6).
+   */
+  tick(): void {
+    const now = this.nowFn();
+
+    // Check host disconnect migration (>30s without heartbeat) & member disconnect (>20s)
+    for (const room of this.rooms.values()) {
+      const members = this.roomMembers.get(room.id) ?? [];
+      let changed = false;
+      for (const m of members) {
+        if (m.is_bot) continue;
+        if (m.is_connected && now - m.last_seen > 20_000) {
+          m.is_connected = false;
+          changed = true;
+          if (room.active_game_id) {
+            const gp = this.games
+              .get(room.active_game_id)
+              ?.players.find((p) => p.user_id === m.user_id);
+            if (gp) gp.is_connected = false;
+          }
+        }
+      }
+
+      const host = members.find((m) => m.user_id === room.host_user_id);
+      if (host && !host.is_bot && !host.is_connected && now - host.last_seen > 30_000) {
+        const nextHost = this.selectNextHost(members.filter((m) => m.user_id !== host.user_id));
+        if (nextHost) {
+          const oldHostId = room.host_user_id;
+          room.host_user_id = nextHost.user_id;
+          nextHost.is_ready = true;
+          changed = true;
+          if (room.active_game_id) {
+            const game = this.games.get(room.active_game_id);
+            if (game) {
+              this.pushEvent(game, 'host_change', {
+                old_host_id: oldHostId,
+                new_host_id: nextHost.user_id,
+              });
+            }
+          }
+        }
+      }
+
+      if (changed) this.notifyRoom(room.id);
+    }
+
+    // Advance due game phases
+    for (const game of this.games.values()) {
+      if (game.status === 'playing' && now >= game.phase_ends_at) {
+        this.advancePhase(game.id, { expectedPhase: game.phase });
+      }
+    }
+  }
+
+  private transitionToPhase(game: InternalGame, nextPhase: GamePhase): void {
+    const room = this.rooms.get(game.room_id);
+    const durations = room?.settings.durations ?? TIMER_PRESETS.normal;
+    const now = this.nowFn();
+    game.phase = nextPhase;
+
+    if (nextPhase === 'night') {
+      game.votes = {};
+      game.discussion_ready_user_ids = [];
+      game.phase_ends_at = now + durations.night * 1000;
+    } else if (nextPhase === 'morning') {
+      game.phase_ends_at = now + durations.morning * 1000;
+    } else if (nextPhase === 'discussion') {
+      game.discussion_ready_user_ids = [];
+      game.phase_ends_at = now + durations.discussion * 1000;
+    } else if (nextPhase === 'voting') {
+      game.votes = {};
+      game.phase_ends_at = now + durations.voting * 1000;
+    } else if (nextPhase === 'elimination') {
+      game.phase_ends_at = now + durations.elimination * 1000;
+    } else if (nextPhase === 'role_reveal') {
+      game.phase_ends_at = now + durations.role_reveal * 1000;
+    }
+
+    this.notifyRoom(game.room_id);
+  }
+
+  private resolveNightAndAdvance(game: InternalGame): void {
+    const room = this.rooms.get(game.room_id);
+    const revealOnDeath = room?.settings.reveal_role_on_death ?? true;
+    const day = game.day_number;
+
+    const actionsForDay = Object.values(game.night_actions).filter((a) => a.day === day);
+
+    // Track AFK for eligible night actors who didn't submit
+    const eligibleActors = this.getEligibleNightActors(game);
+    for (const actor of eligibleActors) {
+      if (!actor.is_bot && !actionsForDay.some((a) => a.actor_id === actor.user_id)) {
+        this.incrementAfk(game, actor);
+      }
+    }
+
+    // (a) Compute Mafia kill target (§5.3)
+    const killVotes = actionsForDay.filter((a) => a.action === 'kill');
+    let mafiaTargetId: string | null = null;
+
+    if (killVotes.length > 0) {
+      const counts = new Map<string, number>();
+      let godfatherTarget: string | null = null;
+      for (const kv of killVotes) {
+        counts.set(kv.target_id, (counts.get(kv.target_id) ?? 0) + 1);
+        if (game.roles[kv.actor_id]?.role === 'godfather') {
+          godfatherTarget = kv.target_id;
+        }
+      }
+      const maxVotes = Math.max(...counts.values());
+      const topTargets = Array.from(counts.entries())
+        .filter(([, c]) => c === maxVotes)
+        .map(([t]) => t);
+
+      if (topTargets.length === 1) {
+        mafiaTargetId = topTargets[0];
+      } else if (godfatherTarget && topTargets.includes(godfatherTarget)) {
+        // Ties broken by Godfather's choice (§5.3)
+        mafiaTargetId = godfatherTarget;
+      } else {
+        // Random among tied targets
+        mafiaTargetId = topTargets[Math.floor(this.rng() * topTargets.length)];
+      }
+    }
+
+    // Doctor protection (§5.3)
+    const protectAction = actionsForDay.find((a) => a.action === 'protect');
+    const protectedTargetId = protectAction?.target_id ?? null;
+    if (game.doctor_state) {
+      if (protectAction) {
+        if (protectAction.target_id === game.doctor_state.doctor_id) {
+          game.doctor_state.self_protect_used = true;
+        }
+        game.doctor_state.last_protected_id = protectAction.target_id;
+      } else {
+        // Doctor did not protect tonight -> clears consecutive restriction
+        game.doctor_state.last_protected_id = null;
+      }
+    }
+
+    // (b & c) Apply kill unless protected by Doctor
+    let diedUserId: string | null = null;
+    let revealedRole: Role | null = null;
+
+    if (mafiaTargetId && mafiaTargetId !== protectedTargetId) {
+      const victim = game.players.find((p) => p.user_id === mafiaTargetId && p.is_alive);
+      if (victim) {
+        victim.is_alive = false;
+        victim.died_on_day = day;
+        const victimRole = game.roles[victim.user_id].role;
+        victim.revealed_role = revealOnDeath ? victimRole : null;
+        diedUserId = victim.user_id;
+        revealedRole = victim.revealed_role;
+
+        // Credit kills to Mafia voters who targeted the victim
+        for (const kv of killVotes) {
+          if (kv.target_id === victim.user_id) {
+            game.kill_credits[kv.actor_id] = (game.kill_credits[kv.actor_id] ?? 0) + 1;
+          }
+        }
+      }
+    }
+
+    // (d) Detective investigation result (stored privately for Detective only; Godfather reads as not_mafia)
+    const investigateAction = actionsForDay.find((a) => a.action === 'investigate');
+    if (investigateAction) {
+      const targetSecret = game.roles[investigateAction.target_id];
+      const result: 'mafia' | 'not_mafia' =
+        targetSecret?.role === 'mafia' ? 'mafia' : 'not_mafia';
+      game.private_results.push({
+        id: crypto.randomUUID(),
+        game_id: game.id,
+        day,
+        user_id: investigateAction.actor_id,
+        kind: 'investigation',
+        payload: {
+          target_user_id: investigateAction.target_id,
+          result,
+        },
+        created_at: new Date(this.nowFn()).toISOString(),
+      });
+    }
+
+    // Publish public-safe night_result (NEVER says if Doctor saved)
+    const nightResultPayload: NightResultPayload = {
+      died_user_id: diedUserId,
+      revealed_role: revealedRole,
+    };
+    this.pushEvent(game, 'night_result', nightResultPayload);
+
+    // Win check after every night resolution (§5.5)
+    const winner = this.checkWinCondition(game);
+    if (winner) {
+      this.finishGame(game, winner);
+      return;
+    }
+
+    this.transitionToPhase(game, 'morning');
+  }
+
+  private resolveVotingAndAdvance(game: InternalGame): void {
+    const alivePlayers = game.players.filter((p) => p.is_alive);
+    const tallyMap = new Map<string | null, number>();
+
+    for (const player of alivePlayers) {
+      if (Object.prototype.hasOwnProperty.call(game.votes, player.user_id)) {
+        const target = game.votes[player.user_id];
+        tallyMap.set(target, (tallyMap.get(target) ?? 0) + 1);
+      } else {
+        // Missing vote counts as Abstain/Skip (§5.6)
+        tallyMap.set(null, (tallyMap.get(null) ?? 0) + 1);
+        if (!player.is_bot) {
+          this.incrementAfk(game, player);
+        }
+      }
+    }
+
+    const tally: VoteTallyEntry[] = Array.from(tallyMap.entries())
+      .map(([target_user_id, count]) => ({ target_user_id, count }))
+      .sort((a, b) => b.count - a.count);
+
+    let eliminatedUserId: string | null = null;
+    let revealedRole: Role | null = null;
+    let outcome: VoteTallyPayload['outcome'] = 'skipped';
+
+    if (tally.length > 0) {
+      const topCount = tally[0].count;
+      const topEntries = tally.filter((t) => t.count === topCount);
+
+      if (topEntries.length > 1) {
+        outcome = 'tie';
+      } else if (topEntries[0].target_user_id === null) {
+        outcome = 'skipped';
+      } else {
+        // Strict plurality for a player (§5.4)
+        outcome = 'eliminated';
+        eliminatedUserId = topEntries[0].target_user_id;
+      }
+    }
+
+    const voteTallyPayload: VoteTallyPayload = { tally, outcome };
+    this.pushEvent(game, 'vote_tally', voteTallyPayload);
+
+    if (eliminatedUserId) {
+      const victim = game.players.find((p) => p.user_id === eliminatedUserId && p.is_alive);
+      if (victim) {
+        victim.is_alive = false;
+        victim.died_on_day = game.day_number;
+        const victimRole = game.roles[victim.user_id].role;
+        // Eliminated player's role is always revealed (§5.4)
+        victim.revealed_role = victimRole;
+        revealedRole = victimRole;
+
+        // Credit correct votes to Town players who voted for a Mafia-team member
+        if (roleToTeam(victimRole) === 'mafia') {
+          for (const [voterId, targetId] of Object.entries(game.votes)) {
+            if (targetId === victim.user_id && game.roles[voterId]?.team === 'town') {
+              game.correct_vote_credits[voterId] =
+                (game.correct_vote_credits[voterId] ?? 0) + 1;
+            }
+          }
+        }
+      }
+    }
+
+    const eliminationPayload: EliminationPayload = {
+      eliminated_user_id: eliminatedUserId,
+      revealed_role: revealedRole,
+      reason: eliminatedUserId ? 'vote' : 'none',
+    };
+    this.pushEvent(game, 'elimination', eliminationPayload);
+
+    // Transition to elimination phase so clients see dramatic tally + ash animation
+    // Win check will run right after elimination beat (or immediately if forced in advancePhase)
+    this.transitionToPhase(game, 'elimination');
+  }
+
+  private incrementAfk(game: InternalGame, player: GamePlayerPublic): void {
+    player.afk_count += 1;
+    if (player.afk_count === 2) {
+      this.pushEvent(game, 'player_afk', {
+        user_id: player.user_id,
+        afk_count: 2,
+      });
+    } else if (player.afk_count >= 3 && player.is_alive) {
+      player.is_alive = false;
+      player.died_on_day = game.day_number;
+      player.revealed_role = game.roles[player.user_id].role;
+      this.pushEvent(game, 'elimination', {
+        eliminated_user_id: player.user_id,
+        revealed_role: player.revealed_role,
+        reason: 'afk_forfeit',
+      });
+    }
+  }
+
+  /**
+   * Win conditions (§5.5):
+   * - Town wins when all Mafia-team members are dead.
+   * - Mafia wins when alive Mafia-team count >= alive non-Mafia count.
+   */
+  checkWinCondition(game: InternalGame): Team | null {
+    const alive = game.players.filter((p) => p.is_alive);
+    const aliveMafia = alive.filter((p) => game.roles[p.user_id]?.team === 'mafia').length;
+    const aliveTown = alive.length - aliveMafia;
+
+    if (aliveMafia === 0) return 'town';
+    if (aliveMafia >= aliveTown) return 'mafia';
+    return null;
+  }
+
+  private finishGame(game: InternalGame, winner: Team): void {
+    const now = this.nowFn();
+    game.status = 'finished';
+    game.phase = 'game_over';
+    game.winner = winner;
+    game.ended_at = new Date(now).toISOString();
+    game.phase_ends_at = now;
+
+    // Reveal all roles on game end
+    const allRoles: Array<{ user_id: string; role: Role }> = [];
+    for (const p of game.players) {
+      const secret = game.roles[p.user_id];
+      p.revealed_role = secret.role;
+      allRoles.push({ user_id: p.user_id, role: secret.role });
+
+      // Write game_history & player_stats (§6.3)
+      if (!p.is_bot) {
+        const won = secret.team === winner;
+        this.history.push({
+          game_id: game.id,
+          user_id: p.user_id,
+          role: secret.role,
+          team: secret.team,
+          winner,
+          survived: p.is_alive,
+          won,
+          days_played: game.day_number,
+          player_count: game.players.length,
+          ended_at: game.ended_at,
+        });
+
+        const st = this.getPlayerStats(p.user_id);
+        st.games_played += 1;
+        if (won) {
+          st.wins += 1;
+          if (secret.team === 'mafia') st.wins_as_mafia += 1;
+          else st.wins_as_town += 1;
+        }
+        st.kills += game.kill_credits[p.user_id] ?? 0;
+        st.correct_votes += game.correct_vote_credits[p.user_id] ?? 0;
+        this.stats.set(p.user_id, st);
+      }
+    }
+
+    this.pushEvent(game, 'game_over', {
+      winner,
+      roles: allRoles,
+    });
+
+    const room = this.rooms.get(game.room_id);
+    if (room) {
+      room.status = 'finished';
+    }
+
+    this.persist();
+    this.notifyRoom(game.room_id);
+  }
+
+  private pushEvent(
+    game: InternalGame,
+    type: GameEvent['type'],
+    payload: GameEvent['payload']
+  ): void {
+    game.events.push({
+      id: crypto.randomUUID(),
+      game_id: game.id,
+      day: game.day_number,
+      type,
+      payload,
+      created_at: new Date(this.nowFn()).toISOString(),
+    });
+  }
+
+  /**
+   * Builds a strictly RLS-filtered snapshot for a specific caller (§6.1–6.2 anti-cheat).
+   * A player's secret NEVER reaches another player's device.
+   */
+  getClientSnapshot(roomId: string | null, viewerUserId: string): ClientGameSnapshot {
+    const room = roomId ? (this.rooms.get(roomId) ?? null) : this.findUserActiveRoom(viewerUserId);
+    if (!room) {
+      return {
+        room: null,
+        members: [],
+        game: null,
+        my_role: null,
+        my_night_target_id: null,
+        mafia_night_targets: {},
+        my_vote_target_id: undefined,
+        private_results: [],
+        messages: [],
+      };
+    }
+
+    const members = (this.roomMembers.get(room.id) ?? []).map((m) => ({ ...m }));
+    const isMember = members.some((m) => m.user_id === viewerUserId);
+    if (!isMember) {
+      throw new MafiaError('NOT_IN_ROOM');
+    }
+
+    const internalGame = room.active_game_id ? this.games.get(room.active_game_id) ?? null : null;
+    if (!internalGame) {
+      return {
+        room: { ...room },
+        members,
+        game: null,
+        my_role: null,
+        my_night_target_id: null,
+        mafia_night_targets: {},
+        my_vote_target_id: undefined,
+        private_results: [],
+        messages: [],
+      };
+    }
+
+    const viewerPlayer = internalGame.players.find((p) => p.user_id === viewerUserId);
+    const viewerSecret = internalGame.roles[viewerUserId];
+    const isGameFinished = internalGame.status === 'finished';
+
+    // My role & teammates (Mafia-team sees other Mafia-team members only; §6.2)
+    let myRole: MyRolePayload | null = null;
+    if (viewerSecret) {
+      const teammates =
+        viewerSecret.team === 'mafia'
+          ? internalGame.players
+              .filter(
+                (p) =>
+                  p.user_id !== viewerUserId &&
+                  internalGame.roles[p.user_id]?.team === 'mafia'
+              )
+              .map((p) => ({
+                user_id: p.user_id,
+                username: p.username,
+                role: internalGame.roles[p.user_id].role,
+              }))
+          : [];
+
+      myRole = {
+        game_id: internalGame.id,
+        user_id: viewerUserId,
+        role: viewerSecret.role,
+        team: viewerSecret.team,
+        teammates,
+        doctor_constraints:
+          viewerSecret.role === 'doctor' && internalGame.doctor_state
+            ? {
+                self_protect_used: internalGame.doctor_state.self_protect_used,
+                last_protected_id: internalGame.doctor_state.last_protected_id,
+              }
+            : undefined,
+      };
+    }
+
+    // Own night action & Mafia team night target coordination
+    const myNightAction =
+      internalGame.night_actions[`${internalGame.day_number}:${viewerUserId}`] ?? null;
+    const mafiaNightTargets: Record<string, string> = {};
+    if (viewerSecret?.team === 'mafia' && internalGame.phase === 'night') {
+      for (const act of Object.values(internalGame.night_actions)) {
+        if (act.day === internalGame.day_number && act.action === 'kill') {
+          mafiaNightTargets[act.actor_id] = act.target_id;
+        }
+      }
+    }
+
+    // Own vote (only voter sees their own vote during voting phase)
+    const hasVoted = Object.prototype.hasOwnProperty.call(internalGame.votes, viewerUserId);
+    const myVoteTargetId = hasVoted ? internalGame.votes[viewerUserId] : undefined;
+
+    // Private results (own rows only; §6.2)
+    const privateResults = internalGame.private_results.filter(
+      (r) => r.user_id === viewerUserId
+    );
+
+    // Chat messages filtered by RLS channel rules (§6.1)
+    const messages = internalGame.messages.filter((msg) => {
+      if (isGameFinished) return true;
+      if (msg.channel === 'day') return true;
+      if (msg.channel === 'mafia') {
+        return viewerSecret?.team === 'mafia' && Boolean(viewerPlayer?.is_alive);
+      }
+      if (msg.channel === 'dead') {
+        return Boolean(viewerPlayer && !viewerPlayer.is_alive);
+      }
+      return false;
+    });
+
+    const alivePlayers = internalGame.players.filter((p) => p.is_alive);
+    const eligibleNight = this.getEligibleNightActors(internalGame);
+    const nightSubmittedCount = eligibleNight.filter((p) =>
+      Boolean(internalGame.night_actions[`${internalGame.day_number}:${p.user_id}`])
+    ).length;
+
+    return {
+      room: { ...room },
+      members,
+      game: {
+        id: internalGame.id,
+        room_id: internalGame.room_id,
+        phase: internalGame.phase,
+        phase_ends_at: internalGame.phase_ends_at,
+        server_time: this.nowFn(),
+        day_number: internalGame.day_number,
+        status: internalGame.status,
+        winner: internalGame.winner,
+        started_at: internalGame.started_at,
+        ended_at: internalGame.ended_at,
+        players: internalGame.players.map((p) => ({ ...p })),
+        events: internalGame.events.map((e) => ({ ...e })),
+        voted_count: Object.keys(internalGame.votes).length,
+        eligible_voters_count: alivePlayers.length,
+        night_submitted_count: nightSubmittedCount,
+        night_eligible_count: eligibleNight.length,
+        discussion_ready_user_ids: [...internalGame.discussion_ready_user_ids],
+      },
+      my_role: myRole,
+      my_night_target_id: myNightAction?.target_id ?? null,
+      mafia_night_targets: mafiaNightTargets,
+      my_vote_target_id: myVoteTargetId,
+      private_results: privateResults,
+      messages,
+    };
+  }
+}
