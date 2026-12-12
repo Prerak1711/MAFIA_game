@@ -156,14 +156,21 @@ export default function App() {
     const init = async () => {
       try {
         const prof = await refreshMeta();
-        const activeRes = await mafiaApi.getActiveGame();
-        if (!mounted) return;
-        applySnapshot(activeRes.snapshot);
+        let activeRoomPresent = false;
+        try {
+          const activeRes = await mafiaApi.getActiveGame();
+          if (!mounted) return;
+          applySnapshot(activeRes.snapshot);
+          activeRoomPresent = Boolean(activeRes.snapshot.room);
+        } catch {
+          // Ignore bootstrap errors if offline
+        }
 
+        if (!mounted) return;
         if (autoStart) {
           if (!prof) {
             setView('onboarding');
-          } else if (inviteCodeParam && !activeRes.snapshot.room) {
+          } else if (inviteCodeParam && !activeRoomPresent) {
             setView('join_room');
           } else {
             setView('tabs');
@@ -240,7 +247,6 @@ export default function App() {
     if (currentPhase && currentPhase !== prevPhaseRef.current) {
       if (currentPhase === 'night') audioEngine.play('night');
       else if (currentPhase === 'morning') audioEngine.play('morning');
-      else if (currentPhase === 'elimination') audioEngine.play('eliminate');
       else if (currentPhase === 'game_over') {
         const won =
           snapshot?.my_role && activeGame?.winner

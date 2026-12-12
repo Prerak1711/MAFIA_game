@@ -1,6 +1,12 @@
-import crypto from 'node:crypto';
 import type { MafiaGameEngine, InternalGame } from './gameEngine';
 import { MAX_PLAYERS } from './gameEngine';
+
+function randomBotSuffix(): string {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID().slice(0, 8);
+  }
+  return Math.random().toString(36).slice(2, 10);
+}
 
 const BOT_ROSTER = [
   { name: 'Vito', avatar: 0 },
@@ -45,7 +51,7 @@ export class BotOrchestrator {
         };
       existingNames.add(pick.name.toLowerCase());
 
-      const botId = `bot-${crypto.randomUUID().slice(0, 8)}`;
+      const botId = `bot-${randomBotSuffix()}`;
       this.engine.upsertProfile(botId, pick.name, pick.avatar, true);
       this.engine.joinRoom(botId, room.code);
       added++;

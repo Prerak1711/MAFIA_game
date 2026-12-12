@@ -2,8 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, EyeOff, Moon, Scale } from 'lucide-react';
 import { AVATAR_PRESETS, NoirAvatarArt } from '../components/Avatars';
 import { ActionButton, MafiaEmblem } from '../components/DesignSystem';
+import mafiaKeyArtUrl from '../assets/images/mafia_key_art_1797050346173.jpg';
 
-const KEY_ART_URL = '/src/assets/images/mafia_key_art_1797050346173.jpg';
+const KEY_ART_URL = mafiaKeyArtUrl;
 
 interface SplashScreenProps {
   onEnter: () => void;

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Eye,
@@ -29,6 +29,7 @@ import {
   RoleCard,
   TimerRing,
 } from '../components/DesignSystem';
+import { audioEngine, getVotingTickSoundKind } from '../services/audio';
 
 interface PhaseCommonProps {
   snapshot: ClientGameSnapshot;
@@ -680,6 +681,28 @@ export const VotingScreen: React.FC<VotingScreenProps> = ({
   const alivePlayers = game.players.filter((p) => p.is_alive);
   const hasSubmitted = snapshot.my_vote_target_id !== undefined;
 
+  // Custom voting countdown ticks & incoming ballot ticks
+  const lastTickSecRef = useRef<number | null>(null);
+  const prevVotedCountRef = useRef<number>(game.voted_count);
+
+  useEffect(() => {
+    const sec = Math.ceil(remainingSeconds);
+    if (sec !== lastTickSecRef.current) {
+      lastTickSecRef.current = sec;
+      const tickKind = getVotingTickSoundKind(remainingSeconds);
+      if (tickKind) {
+        audioEngine.play(tickKind);
+      }
+    }
+  }, [remainingSeconds]);
+
+  useEffect(() => {
+    if (game.voted_count > prevVotedCountRef.current) {
+      audioEngine.play('vote_tick');
+    }
+    prevVotedCountRef.current = game.voted_count;
+  }, [game.voted_count]);
+
   const handleConfirm = async () => {
     if (!isAlive || selected === undefined || submitting) return;
     setSubmitting(true);
@@ -838,6 +861,21 @@ export const EliminationScreen: React.FC<PhaseCommonProps> = ({
     1,
     (tallyPayload?.tally ?? []).reduce((sum, item) => sum + item.count, 0)
   );
+
+  // Theatrical drumroll followed by heavy elimination drum impact on verdict reveal
+  const playedDayRef = useRef<string | null>(null);
+  useEffect(() => {
+    const cueKey = `${game.id}:${day}:${eliminatedPlayer?.user_id ?? 'none'}`;
+    if (playedDayRef.current === cueKey) return;
+    playedDayRef.current = cueKey;
+
+    audioEngine.play('elimination_drumroll');
+    const impactTimer = window.setTimeout(() => {
+      audioEngine.play(eliminatedPlayer ? 'elimination_drum' : 'vote');
+    }, 960);
+
+    return () => window.clearTimeout(impactTimer);
+  }, [day, eliminatedPlayer, game.id]);
 
   return (
     <div className="min-h-screen bg-[#0E0E11] px-4 sm:px-8 py-8 flex items-center justify-center animate-fade-slide">

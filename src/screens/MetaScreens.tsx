@@ -8,7 +8,7 @@ import type {
 } from '../shared/types';
 import { AVATAR_PRESETS, NoirAvatarArt, PlayerAvatar } from '../components/Avatars';
 import { ActionButton, ROLE_META } from '../components/DesignSystem';
-import type { AudioSettings } from '../services/audio';
+import { audioEngine, type AudioSettings } from '../services/audio';
 
 /* ============================================================================
  * SCREEN 13 — PROFILE
@@ -323,12 +323,44 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       <section className="bg-[#17171C] border border-[#282834] rounded-2xl px-6 divide-y divide-[#252530]">
         <ToggleRow
           label="Sound Effects"
-          description="Synthesized audio cues for card flips, phase changes, votes, and verdicts."
+          description="Synthesized audio cues for card flips, voting ticks, elimination drums, and verdicts."
           checked={audioSettings.soundEnabled}
           onToggle={() =>
             onUpdateAudio({ ...audioSettings, soundEnabled: !audioSettings.soundEnabled })
           }
         />
+        <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
+          <span className="text-xs text-[#A0A0AB]">Preview custom audio cues</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!audioSettings.soundEnabled}
+              onClick={() => audioEngine.play('vote_tick')}
+              className="px-3 py-1.5 rounded-lg bg-[#1F1F26] hover:bg-[#2A2A35] border border-[#2F2F3D] text-xs font-medium text-[#F2F2F2] disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            >
+              Vote Tick
+            </button>
+            <button
+              type="button"
+              disabled={!audioSettings.soundEnabled}
+              onClick={() => audioEngine.play('vote_tick_urgent')}
+              className="px-3 py-1.5 rounded-lg bg-[#1F1F26] hover:bg-[#2A2A35] border border-[#2F2F3D] text-xs font-medium text-[#F1D98C] disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            >
+              Final-10s Tick
+            </button>
+            <button
+              type="button"
+              disabled={!audioSettings.soundEnabled}
+              onClick={() => {
+                audioEngine.play('elimination_drumroll');
+                window.setTimeout(() => audioEngine.play('elimination_drum'), 960);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#281318] hover:bg-[#3A1921] border border-[#D4AF37]/50 text-xs font-medium text-[#F2F2F2] disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            >
+              Elimination Drums
+            </button>
+          </div>
+        </div>
         <ToggleRow
           label="Ambient Soundscape"
           description="Subtle low nocturnal drone during matches."

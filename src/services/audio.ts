@@ -4,8 +4,37 @@ export interface AudioSettings {
   hapticsEnabled: boolean;
 }
 
-class NoirAudioEngine {
+export type SoundEffectKind =
+  | 'click'
+  | 'flip'
+  | 'night'
+  | 'morning'
+  | 'vote'
+  | 'vote_tick'
+  | 'vote_tick_urgent'
+  | 'eliminate'
+  | 'elimination_drumroll'
+  | 'elimination_drum'
+  | 'victory'
+  | 'defeat'
+  | 'error';
+
+/**
+ * Pure countdown-to-tick mapper for the Voting phase.
+ * Plays an urgent double-tick in the final 10 seconds and a subtle watch tick from 11–15s.
+ */
+export function getVotingTickSoundKind(
+  remainingSeconds: number
+): 'vote_tick' | 'vote_tick_urgent' | null {
+  const sec = Math.ceil(remainingSeconds);
+  if (sec <= 0 || sec > 15) return null;
+  if (sec <= 10) return 'vote_tick_urgent';
+  return 'vote_tick';
+}
+
+export class NoirAudioEngine {
   private ctx: AudioContext | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
   private settings: AudioSettings = {
     soundEnabled: true,
     musicEnabled: false,
@@ -13,6 +42,12 @@ class NoirAudioEngine {
   };
   private droneGain: GainNode | null = null;
   private droneOsc: OscillatorNode | null = null;
+
+  constructor(customContext?: AudioContext) {
+    if (customContext) {
+      this.ctx = customContext;
+    }
+  }
 
   configure(next: AudioSettings): void {
     this.settings = { ...next };
@@ -24,16 +59,37 @@ class NoirAudioEngine {
   }
 
   private ensureContext(): AudioContext | null {
-    if (typeof window === 'undefined') return null;
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
     }
+    if (typeof window === 'undefined') return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return null;
+    this.ctx = new AudioCtx();
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.noiseBuffer;
+    }
+    const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * 0.6));
+    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      channel[i] = Math.random() * 2 - 1;
+    }
+    this.noiseBuffer = buffer;
+    return buffer;
   }
 
   haptic(ms = 12): void {
@@ -47,9 +103,7 @@ class NoirAudioEngine {
     }
   }
 
-  play(
-    kind: 'click' | 'flip' | 'night' | 'morning' | 'vote' | 'eliminate' | 'victory' | 'defeat' | 'error'
-  ): void {
+  play(kind: SoundEffectKind): void {
     if (!this.settings.soundEnabled) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -62,20 +116,90 @@ class NoirAudioEngine {
       duration: number,
       type: OscillatorType,
       volume: number,
-      delay = 0
+      delay = 0,
+      attack = 0.015
     ) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = type;
       osc.frequency.setValueAtTime(freq, now + delay);
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + delay + duration);
+      osc.frequency.exponentialRampToValueAtTime(
+        Math.max(20, endFreq),
+        now + delay + duration
+      );
       gain.gain.setValueAtTime(0.0001, now + delay);
-      gain.gain.linearRampToValueAtTime(volume, now + delay + 0.015);
+      gain.gain.linearRampToValueAtTime(volume, now + delay + Math.min(attack, duration * 0.4));
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + duration);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now + delay);
       osc.stop(now + delay + duration + 0.02);
+    };
+
+    const noiseBurst = (opts: {
+      delay?: number;
+      duration: number;
+      filterType: BiquadFilterType;
+      frequency: number;
+      q?: number;
+      volume: number;
+    }) => {
+      const delay = opts.delay ?? 0;
+      const src = ctx.createBufferSource();
+      src.buffer = this.getNoiseBuffer(ctx);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = opts.filterType;
+      filter.frequency.setValueAtTime(opts.frequency, now + delay);
+      if (opts.q !== undefined) {
+        filter.Q.setValueAtTime(opts.q, now + delay);
+      }
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now + delay);
+      gain.gain.linearRampToValueAtTime(opts.volume, now + delay + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + opts.duration);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(now + delay);
+      src.stop(now + delay + opts.duration + 0.02);
+    };
+
+    const drumStrike = (opts: {
+      delay?: number;
+      startFreq: number;
+      endFreq: number;
+      duration: number;
+      volume: number;
+      noiseFreq?: number;
+      noiseVol?: number;
+    }) => {
+      const delay = opts.delay ?? 0;
+      // Resonant drum skin pitch drop
+      tone(opts.startFreq, opts.endFreq, opts.duration, 'sine', opts.volume, delay, 0.006);
+      // Warm harmonic drum body
+      tone(
+        opts.startFreq * 1.48,
+        opts.endFreq * 1.32,
+        opts.duration * 0.65,
+        'triangle',
+        opts.volume * 0.45,
+        delay,
+        0.005
+      );
+      // Mallet / snare skin transient
+      if (opts.noiseVol && opts.noiseVol > 0) {
+        noiseBurst({
+          delay,
+          duration: Math.min(0.16, opts.duration * 0.45),
+          filterType: 'lowpass',
+          frequency: opts.noiseFreq ?? 950,
+          q: 1.2,
+          volume: opts.noiseVol,
+        });
+      }
     };
 
     switch (kind) {
@@ -100,10 +224,81 @@ class NoirAudioEngine {
         this.haptic(12);
         tone(210, 130, 0.12, 'triangle', 0.08);
         break;
+      case 'vote_tick':
+        // Crisp courtroom pocket-watch tick
+        tone(1180, 720, 0.032, 'triangle', 0.055, 0, 0.002);
+        noiseBurst({
+          duration: 0.022,
+          filterType: 'bandpass',
+          frequency: 2900,
+          q: 4.5,
+          volume: 0.045,
+        });
+        break;
+      case 'vote_tick_urgent':
+        // Final-10s double-accent clock tick with tense low pulse
+        this.haptic(6);
+        tone(1560, 940, 0.035, 'triangle', 0.075, 0, 0.002);
+        noiseBurst({
+          duration: 0.026,
+          filterType: 'bandpass',
+          frequency: 3400,
+          q: 5,
+          volume: 0.065,
+        });
+        tone(96, 56, 0.09, 'sine', 0.07, 0.01, 0.005);
+        tone(1120, 760, 0.025, 'triangle', 0.038, 0.11, 0.002);
+        break;
+      case 'elimination_drumroll': {
+        // Accelerating 10-tap noir snare & timpani swell leading into the verdict
+        const offsets = [0, 0.14, 0.27, 0.39, 0.5, 0.6, 0.69, 0.77, 0.84, 0.9];
+        offsets.forEach((delay, idx) => {
+          const progress = idx / (offsets.length - 1);
+          noiseBurst({
+            delay,
+            duration: 0.055,
+            filterType: 'bandpass',
+            frequency: 1150 + progress * 900,
+            q: 2.2,
+            volume: 0.028 + progress * 0.055,
+          });
+          tone(
+            135 + progress * 45,
+            82 + progress * 18,
+            0.09,
+            'sine',
+            0.035 + progress * 0.05,
+            delay,
+            0.004
+          );
+        });
+        break;
+      }
+      case 'elimination_drum':
       case 'eliminate':
-        this.haptic(25);
-        tone(120, 58, 0.55, 'sawtooth', 0.07);
-        tone(95, 48, 0.65, 'sine', 0.08, 0.08);
+        // Heavy courtroom timpani + bass drum impact with dark reverberant tail
+        this.haptic(35);
+        drumStrike({
+          delay: 0,
+          startFreq: 122,
+          endFreq: 38,
+          duration: 0.72,
+          volume: 0.16,
+          noiseFreq: 820,
+          noiseVol: 0.09,
+        });
+        // Secondary reverberant timpani strike for theatrical weight
+        drumStrike({
+          delay: 0.16,
+          startFreq: 98,
+          endFreq: 34,
+          duration: 0.85,
+          volume: 0.11,
+          noiseFreq: 620,
+          noiseVol: 0.05,
+        });
+        // Low ominous brass swell
+        tone(110, 73, 0.68, 'sawtooth', 0.035, 0.04, 0.04);
         break;
       case 'victory':
         tone(262, 262, 0.35, 'triangle', 0.07, 0);

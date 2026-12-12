@@ -1,4 +1,10 @@
-import crypto from 'node:crypto';
+function randomId(): string {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID();
+  }
+  return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 import {
   MafiaError,
   buildRoomSettings,
@@ -391,7 +397,7 @@ export class MafiaGameEngine {
     const settings = buildRoomSettings(preset, options.reveal_role_on_death ?? true);
 
     const room: Room = {
-      id: crypto.randomUUID(),
+      id: randomId(),
       code,
       host_user_id: userId,
       status: 'lobby',
@@ -620,7 +626,7 @@ export class MafiaGameEngine {
     const deck = shuffleArray(buildRoleDeck(members.length), this.rng);
     const orderedMembers = shuffleArray(members, this.rng);
 
-    const gameId = crypto.randomUUID();
+    const gameId = randomId();
     const now = this.nowFn();
 
     const roles: Record<string, SecretPlayerRole> = {};
@@ -893,7 +899,7 @@ export class MafiaGameEngine {
     }
 
     const message: ChatMessage = {
-      id: crypto.randomUUID(),
+      id: randomId(),
       game_id: game.id,
       channel,
       sender_id: senderId,
@@ -1135,7 +1141,7 @@ export class MafiaGameEngine {
       const result: 'mafia' | 'not_mafia' =
         targetSecret?.role === 'mafia' ? 'mafia' : 'not_mafia';
       game.private_results.push({
-        id: crypto.randomUUID(),
+        id: randomId(),
         game_id: game.id,
         day,
         user_id: investigateAction.actor_id,
@@ -1340,7 +1346,7 @@ export class MafiaGameEngine {
     payload: GameEvent['payload']
   ): void {
     game.events.push({
-      id: crypto.randomUUID(),
+      id: randomId(),
       game_id: game.id,
       day: game.day_number,
       type,

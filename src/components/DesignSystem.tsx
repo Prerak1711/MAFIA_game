@@ -3,14 +3,18 @@ import { Send, Shield, Search, Skull, Users, Crown } from 'lucide-react';
 import type { ChatChannel, ChatMessage, Role } from '../shared/types';
 import { PlayerAvatar } from './Avatars';
 import { audioEngine } from '../services/audio';
+import roleGodfatherImg from '../assets/images/role_godfather_1797050348052.jpg';
+import roleDetectiveImg from '../assets/images/role_detective_1797050349428.jpg';
+import roleDoctorImg from '../assets/images/role_doctor_1797050350084.jpg';
+import roleCivilianImg from '../assets/images/role_civilian_1797050349797.jpg';
 
-// Generated noir role portrait paths (Phase 1 batch)
+// Generated noir role portrait assets (bundled via Vite static imports)
 export const ROLE_ARTWORK: Record<Role, string> = {
-  godfather: '/src/assets/images/role_godfather_1797050348052.jpg',
-  mafia: '/src/assets/images/role_godfather_1797050348052.jpg',
-  detective: '/src/assets/images/role_detective_1797050349428.jpg',
-  doctor: '/src/assets/images/role_doctor_1797050350084.jpg',
-  civilian: '/src/assets/images/role_civilian_1797050349797.jpg',
+  godfather: roleGodfatherImg,
+  mafia: roleGodfatherImg,
+  detective: roleDetectiveImg,
+  doctor: roleDoctorImg,
+  civilian: roleCivilianImg,
 };
 
 export const ROLE_META: Record<

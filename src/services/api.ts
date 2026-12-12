@@ -1,18 +1,21 @@
-import type {
-  ChatChannel,
-  ClientGameSnapshot,
-  ErrorCode,
-  GameHistoryEntry,
-  GamePhase,
-  LeaderboardEntry,
-  NightActionKind,
-  PlayerStats,
-  Profile,
-  ReactionBroadcast,
-  TimerPreset,
+import {
+  MafiaError,
+  type ChatChannel,
+  type ClientGameSnapshot,
+  type ErrorCode,
+  type GameHistoryEntry,
+  type GamePhase,
+  type LeaderboardEntry,
+  type NightActionKind,
+  type PlayerStats,
+  type Profile,
+  type ReactionBroadcast,
+  type TimerPreset,
 } from '../shared/types';
+import { getLocalRuntime } from './localRuntime';
 
 const USER_ID_KEY = 'mafia_user_id_v1';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
 
 export function getOrCreateSessionUserId(): string {
   let id = localStorage.getItem(USER_ID_KEY);
@@ -51,12 +54,82 @@ export class ApiError extends Error {
   }
 }
 
+type ResolvedTransportMode = 'remote' | 'local';
+type TransportMode = 'unknown' | ResolvedTransportMode;
+let transportMode: TransportMode = 'unknown';
+let probePromise: Promise<ResolvedTransportMode> | null = null;
+
+/**
+ * Checks once whether the live Express + WebSocket backend is mounted at /api/health.
+ * Falls back cleanly to the isomorphic LocalMafiaRuntime on static hosts (e.g. Vercel)
+ * so there are zero 404 storms or failing WebSocket reconnect loops.
+ */
+export async function detectTransportMode(): Promise<'remote' | 'local'> {
+  if (transportMode !== 'unknown') return transportMode;
+  if (probePromise) return probePromise;
+
+  probePromise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(`${API_BASE}/api/health`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (res.ok) {
+        const contentType = res.headers.get('content-type') ?? '';
+        if (contentType.includes('application/json')) {
+          const json = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+          if (json?.ok === true) {
+            transportMode = 'remote';
+            return 'remote';
+          }
+        }
+      }
+    } catch {
+      // Fall through to local mode
+    }
+    transportMode = 'local';
+    return 'local';
+  })();
+
+  return probePromise;
+}
+
+function mapLocalError(err: unknown): never {
+  if (err instanceof MafiaError) {
+    const mapped =
+      err.code in ERROR_MESSAGES ? ERROR_MESSAGES[err.code] : err.message;
+    throw new ApiError(err.code, err.message || mapped);
+  }
+  throw new ApiError('UNKNOWN_ERROR', err instanceof Error ? err.message : 'Request failed.');
+}
+
+async function runWithFallback<T>(
+  remoteCall: () => Promise<T>,
+  localCall: (userId: string) => T
+): Promise<T> {
+  const mode = await detectTransportMode();
+  const userId = getOrCreateSessionUserId();
+
+  if (mode === 'local') {
+    try {
+      return localCall(userId);
+    } catch (err) {
+      mapLocalError(err);
+    }
+  }
+
+  return remoteCall();
+}
+
 async function apiRequest<T>(
   path: string,
   options: { method?: string; body?: unknown } = {}
 ): Promise<T> {
   const userId = getOrCreateSessionUserId();
-  const res = await fetch(path, {
+  const res = await fetch(`${API_BASE}${path}`, {
     method: options.method ?? 'GET',
     headers: {
       'Content-Type': 'application/json',
@@ -82,117 +155,190 @@ async function apiRequest<T>(
 
 export const mafiaApi = {
   getProfile: () =>
-    apiRequest<{
-      profile: Profile | null;
-      stats: PlayerStats;
-      history: GameHistoryEntry[];
-    }>('/api/profile'),
+    runWithFallback(
+      () =>
+        apiRequest<{
+          profile: Profile | null;
+          stats: PlayerStats;
+          history: GameHistoryEntry[];
+        }>('/api/profile'),
+      (userId) => getLocalRuntime().getProfile(userId)
+    ),
 
   saveProfile: (username: string, avatar_id: number) =>
-    apiRequest<{ profile: Profile }>('/api/profile', {
-      method: 'POST',
-      body: { username, avatar_id },
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ profile: Profile }>('/api/profile', {
+          method: 'POST',
+          body: { username, avatar_id },
+        }),
+      (userId) => getLocalRuntime().saveProfile(userId, username, avatar_id)
+    ),
 
   getLeaderboard: () =>
-    apiRequest<{ leaderboard: LeaderboardEntry[] }>('/api/leaderboard'),
+    runWithFallback(
+      () => apiRequest<{ leaderboard: LeaderboardEntry[] }>('/api/leaderboard'),
+      () => getLocalRuntime().getLeaderboard()
+    ),
 
   getActiveGame: () =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>('/api/active-game'),
+    runWithFallback(
+      () => apiRequest<{ snapshot: ClientGameSnapshot }>('/api/active-game'),
+      (userId) => getLocalRuntime().getActiveGame(userId)
+    ),
 
   createRoom: (timer_preset: TimerPreset, reveal_role_on_death: boolean) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>('/api/rooms', {
-      method: 'POST',
-      body: { timer_preset, reveal_role_on_death },
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>('/api/rooms', {
+          method: 'POST',
+          body: { timer_preset, reveal_role_on_death },
+        }),
+      (userId) => getLocalRuntime().createRoom(userId, timer_preset, reveal_role_on_death)
+    ),
 
   joinRoom: (code: string) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>('/api/rooms/join', {
-      method: 'POST',
-      body: { code },
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>('/api/rooms/join', {
+          method: 'POST',
+          body: { code },
+        }),
+      (userId) => getLocalRuntime().joinRoom(userId, code)
+    ),
 
   leaveRoom: (roomId: string) =>
-    apiRequest<{ ok: boolean }>(`/api/rooms/${roomId}/leave`, { method: 'POST' }),
+    runWithFallback(
+      () => apiRequest<{ ok: boolean }>(`/api/rooms/${roomId}/leave`, { method: 'POST' }),
+      (userId) => getLocalRuntime().leaveRoom(userId, roomId)
+    ),
 
   setReady: (roomId: string, is_ready: boolean) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/ready`, {
-      method: 'POST',
-      body: { is_ready },
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/ready`, {
+          method: 'POST',
+          body: { is_ready },
+        }),
+      (userId) => getLocalRuntime().setReady(userId, roomId, is_ready)
+    ),
 
   kickMember: (roomId: string, target_user_id: string) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/kick`, {
-      method: 'POST',
-      body: { target_user_id },
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/kick`, {
+          method: 'POST',
+          body: { target_user_id },
+        }),
+      (userId) => getLocalRuntime().kickMember(userId, roomId, target_user_id)
+    ),
 
   updateSettings: (
     roomId: string,
     patch: { timer_preset?: TimerPreset; reveal_role_on_death?: boolean }
   ) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/settings`, {
-      method: 'POST',
-      body: patch,
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/settings`, {
+          method: 'POST',
+          body: patch,
+        }),
+      (userId) => getLocalRuntime().updateSettings(userId, roomId, patch)
+    ),
 
   addBots: (roomId: string, count: number) =>
-    apiRequest<{ added: number; snapshot: ClientGameSnapshot }>(
-      `/api/rooms/${roomId}/bots`,
-      {
-        method: 'POST',
-        body: { count },
-      }
+    runWithFallback(
+      () =>
+        apiRequest<{ added: number; snapshot: ClientGameSnapshot }>(
+          `/api/rooms/${roomId}/bots`,
+          {
+            method: 'POST',
+            body: { count },
+          }
+        ),
+      (userId) => getLocalRuntime().addBots(userId, roomId, count)
     ),
 
   startGame: (roomId: string) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/start`, {
-      method: 'POST',
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/start`, {
+          method: 'POST',
+        }),
+      (userId) => getLocalRuntime().startGame(userId, roomId)
+    ),
 
   playAgain: (roomId: string) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/play-again`, {
-      method: 'POST',
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/play-again`, {
+          method: 'POST',
+        }),
+      (userId) => getLocalRuntime().playAgain(userId, roomId)
+    ),
 
   sendReaction: (roomId: string, emoji: string, target_name?: string) =>
-    apiRequest<{ ok: boolean }>(`/api/rooms/${roomId}/reaction`, {
-      method: 'POST',
-      body: { emoji, target_name },
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ ok: boolean }>(`/api/rooms/${roomId}/reaction`, {
+          method: 'POST',
+          body: { emoji, target_name },
+        }),
+      (userId) => getLocalRuntime().sendReaction(userId, roomId, emoji, target_name)
+    ),
 
   submitNightAction: (gameId: string, action: NightActionKind, target_id: string) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>(
-      `/api/games/${gameId}/night-action`,
-      {
-        method: 'POST',
-        body: { action, target_id },
-      }
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/games/${gameId}/night-action`,
+          {
+            method: 'POST',
+            body: { action, target_id },
+          }
+        ),
+      (userId) => getLocalRuntime().submitNightAction(userId, gameId, action, target_id)
     ),
 
   castVote: (gameId: string, target_id: string | null) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/games/${gameId}/vote`, {
-      method: 'POST',
-      body: { target_id },
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/games/${gameId}/vote`, {
+          method: 'POST',
+          body: { target_id },
+        }),
+      (userId) => getLocalRuntime().castVote(userId, gameId, target_id)
+    ),
 
   markDiscussionReady: (gameId: string) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>(
-      `/api/games/${gameId}/discussion-ready`,
-      { method: 'POST' }
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/games/${gameId}/discussion-ready`,
+          { method: 'POST' }
+        ),
+      (userId) => getLocalRuntime().markDiscussionReady(userId, gameId)
     ),
 
   sendMessage: (gameId: string, channel: ChatChannel, body: string) =>
-    apiRequest<{ message: unknown }>(`/api/games/${gameId}/messages`, {
-      method: 'POST',
-      body: { channel, body },
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ message: unknown }>(`/api/games/${gameId}/messages`, {
+          method: 'POST',
+          body: { channel, body },
+        }),
+      (userId) => getLocalRuntime().sendMessage(userId, gameId, channel, body)
+    ),
 
   advancePhase: (gameId: string, expected_phase?: GamePhase) =>
-    apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/games/${gameId}/advance`, {
-      method: 'POST',
-      body: { expected_phase },
-    }),
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/games/${gameId}/advance`, {
+          method: 'POST',
+          body: { expected_phase },
+        }),
+      (userId) => getLocalRuntime().advancePhase(userId, gameId, expected_phase)
+    ),
 };
 
 export interface RealtimeListeners {
@@ -204,10 +350,12 @@ export interface RealtimeListeners {
 
 export class MafiaRealtimeClient {
   private ws: WebSocket | null = null;
+  private localUnsubscribe: (() => void) | null = null;
   private listeners: RealtimeListeners;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
   private closedManually = false;
+  private consecutiveFailures = 0;
 
   constructor(listeners: RealtimeListeners) {
     this.listeners = listeners;
@@ -215,20 +363,51 @@ export class MafiaRealtimeClient {
 
   connect(): void {
     this.closedManually = false;
-    this.openSocket();
+    detectTransportMode()
+      .then((mode) => {
+        if (this.closedManually) return;
+        if (mode === 'local') {
+          this.connectLocal();
+        } else {
+          this.openSocket();
+        }
+      })
+      .catch(() => {
+        if (!this.closedManually) this.connectLocal();
+      });
+  }
+
+  private connectLocal(): void {
+    const userId = getOrCreateSessionUserId();
+    this.listeners.onConnectionChange(true);
+    this.localUnsubscribe = getLocalRuntime().subscribe({
+      userId,
+      onSnapshot: this.listeners.onSnapshot,
+      onReaction: this.listeners.onReaction,
+      onKicked: this.listeners.onKicked,
+    });
   }
 
   private openSocket(): void {
     if (this.closedManually) return;
     const userId = getOrCreateSessionUserId();
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws?userId=${encodeURIComponent(userId)}`;
+
+    let wsUrl: string;
+    if (API_BASE) {
+      const parsed = new URL(API_BASE);
+      const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      wsUrl = `${wsProto}//${parsed.host}/ws?userId=${encodeURIComponent(userId)}`;
+    } else {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      wsUrl = `${proto}//${window.location.host}/ws?userId=${encodeURIComponent(userId)}`;
+    }
 
     try {
       const ws = new WebSocket(wsUrl);
       this.ws = ws;
 
       ws.onopen = () => {
+        this.consecutiveFailures = 0;
         this.listeners.onConnectionChange(true);
         if (this.pingTimer) window.clearInterval(this.pingTimer);
         this.pingTimer = window.setInterval(() => {
@@ -263,7 +442,10 @@ export class MafiaRealtimeClient {
           this.pingTimer = null;
         }
         if (!this.closedManually) {
-          this.reconnectTimer = window.setTimeout(() => this.openSocket(), 2000);
+          this.consecutiveFailures += 1;
+          // Exponential backoff up to 15s; stop spamming if WS isn't supported
+          const delay = Math.min(15_000, 1500 * Math.pow(2, this.consecutiveFailures - 1));
+          this.reconnectTimer = window.setTimeout(() => this.openSocket(), delay);
         }
       };
 
@@ -272,7 +454,6 @@ export class MafiaRealtimeClient {
       };
     } catch {
       this.listeners.onConnectionChange(false);
-      this.reconnectTimer = window.setTimeout(() => this.openSocket(), 2500);
     }
   }
 
@@ -280,6 +461,10 @@ export class MafiaRealtimeClient {
     this.closedManually = true;
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
     if (this.pingTimer) window.clearInterval(this.pingTimer);
+    if (this.localUnsubscribe) {
+      this.localUnsubscribe();
+      this.localUnsubscribe = null;
+    }
     if (this.ws) {
       this.ws.close();
       this.ws = null;
