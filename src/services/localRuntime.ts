@@ -313,6 +313,12 @@ class LocalMafiaRuntime {
     return { snapshot: this.engine.getClientSnapshot(game?.room_id ?? null, userId) };
   }
 
+  markRoleRevealReady(userId: string, gameId: string): { snapshot: ClientGameSnapshot } {
+    this.engine.markRoleRevealReady(gameId, userId);
+    const game = this.engine.games.get(gameId);
+    return { snapshot: this.engine.getClientSnapshot(game?.room_id ?? null, userId) };
+  }
+
   markDiscussionReady(userId: string, gameId: string): { snapshot: ClientGameSnapshot } {
     this.engine.markDiscussionReady(gameId, userId);
     const game = this.engine.games.get(gameId);

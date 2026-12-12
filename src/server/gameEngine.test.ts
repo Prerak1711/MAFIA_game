@@ -338,3 +338,61 @@ test('§6.1 secret chat RLS blocks civilians from reading Mafia chat and dead fr
     false
   );
 });
+
+test('Role reveal uses 15s timer, advances early once all connected humans acknowledge, and isolates secret roles', () => {
+  const now = 60_000;
+  const engine = new MafiaGameEngine({}, { now: () => now });
+  engine.upsertProfile('h-1', 'HostOne', 0, false);
+  engine.upsertProfile('h-2', 'HumanTwo', 1, false);
+  engine.upsertProfile('b-1', 'BotOne', 2, true);
+  engine.upsertProfile('b-2', 'BotTwo', 3, true);
+  engine.upsertProfile('b-3', 'BotThree', 4, true);
+  engine.upsertProfile('b-4', 'BotFour', 5, true);
+
+  const room = engine.createRoom('h-1', { timer_preset: 'fast', reveal_role_on_death: true });
+  for (const id of ['h-2', 'b-1', 'b-2', 'b-3', 'b-4']) {
+    engine.joinRoom(id, room.code);
+    engine.setReady(room.id, id, true);
+  }
+
+  const game = engine.startGame(room.id, 'h-1');
+  assert.equal(game.phase, 'role_reveal');
+  assert.equal(game.phase_ends_at, now + 15_000);
+
+  assignDeterministicRoles(game, {
+    'h-1': 'godfather',
+    'h-2': 'detective',
+    'b-1': 'mafia',
+    'b-2': 'doctor',
+    'b-3': 'civilian',
+    'b-4': 'civilian',
+  });
+
+  // Strict privacy isolation: Detective never sees Godfather/Mafia roles; Godfather sees Mafia teammate only
+  const hostSnap = engine.getClientSnapshot(room.id, 'h-1');
+  const detSnap = engine.getClientSnapshot(room.id, 'h-2');
+  assert.equal(hostSnap.my_role?.role, 'godfather');
+  assert.equal(hostSnap.my_role?.teammates.length, 1);
+  assert.equal(hostSnap.my_role?.teammates[0].user_id, 'b-1');
+  assert.equal(detSnap.my_role?.role, 'detective');
+  assert.equal(detSnap.my_role?.teammates.length, 0);
+  assert.equal(detSnap.game?.players.every((p) => p.revealed_role === null), true);
+  assert.equal(JSON.stringify(detSnap).includes('godfather'), false);
+
+  // First human acknowledges (idempotent on double click) -> stays in role_reveal waiting for h-2
+  engine.markRoleRevealReady(game.id, 'h-1');
+  engine.markRoleRevealReady(game.id, 'h-1');
+  assert.equal(game.phase, 'role_reveal');
+  assert.deepEqual(engine.getClientSnapshot(room.id, 'h-2').game?.role_reveal_ready_user_ids, ['h-1']);
+
+  // Second human acknowledges -> immediately transitions to night without waiting for bots
+  engine.markRoleRevealReady(game.id, 'h-2');
+  assert.equal(game.phase, 'night');
+
+  // Calling markRoleRevealReady outside role_reveal throws WRONG_PHASE
+  assert.throws(
+    () => engine.markRoleRevealReady(game.id, 'h-1'),
+    (e: unknown) => e instanceof MafiaError && e.code === 'WRONG_PHASE'
+  );
+});
+

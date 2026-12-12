@@ -639,7 +639,20 @@ export default function App() {
           </div>
         )}
 
-        {activeGame.phase === 'role_reveal' && <RoleRevealScreen {...common} />}
+        {activeGame.phase === 'role_reveal' && (
+          <RoleRevealScreen
+            {...common}
+            onAcknowledgeRoleReveal={async () => {
+              try {
+                const res = await mafiaApi.markRoleRevealReady(activeGame.id);
+                applySnapshot(res.snapshot);
+              } catch {
+                // Gracefully tolerate phase already advancing or rolling-deploy 404;
+                // server phase timer still transitions all players to Night cleanly.
+              }
+            }}
+          />
+        )}
 
         {activeGame.phase === 'night' && (
           <NightScreen

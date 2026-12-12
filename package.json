@@ -11,7 +11,7 @@
     "build": "vite build",
     "start": "tsx server.ts",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/server/gameEngine.test.ts"
+    "test": "tsx --test src/server/gameEngine.test.ts src/lobby3d/seatLayout.test.ts src/roleReveal3d/revealStateMachine.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

@@ -632,6 +632,19 @@ export async function createMafiaServer(
     }
   });
 
+  app.post('/api/games/:gameId/role-reveal-ready', requireAuth, rateLimiter.middleware('gameAction'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const gameId = validateEntityId(req.params.gameId, 'NOT_IN_ROOM');
+      const { roomId } = requireGameMembership(gameId, uid);
+      engine.markRoleRevealReady(gameId, uid);
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
   app.post('/api/games/:gameId/discussion-ready', requireAuth, rateLimiter.middleware('gameAction'), (req, res) => {
     try {
       const uid = requireVerifiedUid(req);

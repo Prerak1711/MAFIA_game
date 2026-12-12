@@ -162,15 +162,15 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
     setSelectedMemberId(null);
     audioEngine.play('flip');
     try {
-      // Brief cinematic camera push-in beat before server transition
-      if (!reducedMotion && !use2DFallback) {
+      // Brief cinematic camera push-in beat before server transition on hardware GPUs
+      if (!reducedMotion && !use2DFallback && !webgl.isSoftwareGl) {
         await new Promise((resolve) => window.setTimeout(resolve, 680));
       }
       await onStartGame();
     } finally {
       setStarting(false);
     }
-  }, [canStart, starting, reducedMotion, use2DFallback, onStartGame]);
+  }, [canStart, starting, reducedMotion, use2DFallback, webgl.isSoftwareGl, onStartGame]);
 
   const handleToggleReady = useCallback(async () => {
     if (togglingReady) return;
@@ -227,7 +227,7 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
             selectedMemberId={selectedMemberId}
             isSoftwareGl={webgl.isSoftwareGl}
             reducedMotion={reducedMotion}
-            isLaunching={starting}
+            isLaunching={starting && !webgl.isSoftwareGl}
             onHoverMember={setHoveredMemberId}
             onSelectMember={handleSelectMember}
             onWebGLFailure={() => setUse2DFallback(true)}
@@ -794,7 +794,7 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
           className="fixed inset-0 z-40 flex flex-col items-center justify-center pointer-events-none transition-opacity duration-500"
           style={{
             background:
-              'radial-gradient(circle at center, rgba(18, 10, 12, 0.45) 0%, rgba(7, 7, 11, 0.92) 78%)',
+              'radial-gradient(circle at center, rgba(16, 10, 12, 0.68) 0%, rgba(6, 6, 9, 0.97) 75%)',
           }}
         >
           <p className="font-display text-2xl sm:text-3xl font-bold tracking-wider text-[#F1D98C]">

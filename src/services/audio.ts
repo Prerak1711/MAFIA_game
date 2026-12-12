@@ -87,6 +87,14 @@ export type SoundEffectKind =
   | 'eliminate'
   | 'elimination_drumroll'
   | 'elimination_drum'
+  | 'reveal_riser'
+  | 'reveal_flip'
+  | 'reveal_godfather'
+  | 'reveal_mafia'
+  | 'reveal_detective'
+  | 'reveal_doctor'
+  | 'reveal_civilian'
+  | 'reveal_generic'
   | 'victory'
   | 'defeat'
   | 'error';
@@ -1248,6 +1256,88 @@ export class NoirAudioEngine {
           noiseVol: 0.05,
         });
         tone(110, 73, 0.68, 'sawtooth', 0.035, 0.04, 0.04);
+        break;
+      case 'reveal_riser':
+        // Soft atmospheric breath + sub-bass swell as sealed card emerges from darkness
+        tone(55, 110, 0.88, 'sine', 0.065, 0, 0.28);
+        tone(146.83, 220, 0.78, 'triangle', 0.032, 0.08, 0.24);
+        noiseBurst({
+          delay: 0.05,
+          duration: 0.65,
+          filterType: 'lowpass',
+          frequency: 520,
+          q: 1.4,
+          volume: 0.03,
+        });
+        break;
+      case 'reveal_flip':
+        this.haptic(18);
+        noiseBurst({
+          delay: 0,
+          duration: 0.18,
+          filterType: 'bandpass',
+          frequency: 1700,
+          q: 2.2,
+          volume: 0.055,
+        });
+        tone(180, 420, 0.16, 'sine', 0.065, 0.02, 0.012);
+        break;
+      case 'reveal_godfather':
+        // Regal low timpani + crimson-gold brass fifth & champagne shimmer
+        this.haptic(28);
+        drumStrike({
+          delay: 0,
+          startFreq: 112,
+          endFreq: 42,
+          duration: 0.72,
+          volume: 0.14,
+          noiseFreq: 760,
+          noiseVol: 0.06,
+        });
+        tone(146.83, 146.83, 0.85, 'sawtooth', 0.038, 0.04, 0.06);
+        tone(220, 220, 0.82, 'triangle', 0.055, 0.07, 0.06);
+        tone(587.33, 554.37, 0.75, 'sine', 0.04, 0.14, 0.04);
+        break;
+      case 'reveal_mafia':
+        // Sinister minor-second noir sting + sub impact
+        this.haptic(24);
+        drumStrike({
+          delay: 0,
+          startFreq: 105,
+          endFreq: 38,
+          duration: 0.62,
+          volume: 0.13,
+          noiseFreq: 680,
+          noiseVol: 0.055,
+        });
+        tone(146.83, 138.59, 0.75, 'sawtooth', 0.036, 0.04, 0.05);
+        tone(311.13, 293.66, 0.68, 'triangle', 0.045, 0.09, 0.04);
+        break;
+      case 'reveal_detective':
+        // Crisp investigative glass-bell minor-9th chord
+        this.haptic(16);
+        tone(329.63, 329.63, 0.55, 'sine', 0.06, 0, 0.015);
+        tone(493.88, 493.88, 0.62, 'triangle', 0.05, 0.08, 0.015);
+        tone(739.99, 739.99, 0.78, 'sine', 0.045, 0.16, 0.02);
+        break;
+      case 'reveal_doctor':
+        // Warm restorative emerald triad swell
+        this.haptic(16);
+        tone(293.66, 293.66, 0.75, 'sine', 0.055, 0, 0.08);
+        tone(369.99, 369.99, 0.78, 'sine', 0.05, 0.09, 0.08);
+        tone(440, 440, 0.85, 'triangle', 0.045, 0.18, 0.08);
+        break;
+      case 'reveal_civilian':
+        // Warm golden lantern cadence
+        this.haptic(14);
+        tone(220, 220, 0.65, 'sine', 0.055, 0, 0.04);
+        tone(329.63, 329.63, 0.72, 'triangle', 0.048, 0.1, 0.04);
+        tone(440, 440, 0.62, 'sine', 0.038, 0.2, 0.04);
+        break;
+      case 'reveal_generic':
+        this.haptic(14);
+        tone(246.94, 246.94, 0.6, 'sine', 0.055, 0, 0.04);
+        tone(369.99, 369.99, 0.68, 'triangle', 0.045, 0.12, 0.04);
         break;
       case 'victory':
         tone(293.66, 293.66, 0.35, 'triangle', 0.07, 0);

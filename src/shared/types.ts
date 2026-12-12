@@ -62,7 +62,7 @@ export interface RoomSettings {
 
 export const TIMER_PRESETS: Record<TimerPreset, PhaseDurations> = {
   fast: {
-    role_reveal: 8,
+    role_reveal: 15,
     night: 30,
     morning: 8,
     discussion: 75,
@@ -70,7 +70,7 @@ export const TIMER_PRESETS: Record<TimerPreset, PhaseDurations> = {
     elimination: 8,
   },
   normal: {
-    role_reveal: 8,
+    role_reveal: 15,
     night: 45,
     morning: 8,
     discussion: 120,
@@ -78,7 +78,7 @@ export const TIMER_PRESETS: Record<TimerPreset, PhaseDurations> = {
     elimination: 8,
   },
   slow: {
-    role_reveal: 8,
+    role_reveal: 15,
     night: 60,
     morning: 8,
     discussion: 180,
@@ -259,6 +259,7 @@ export interface GamePublicState {
   eligible_voters_count: number;
   night_submitted_count: number;
   night_eligible_count: number;
+  role_reveal_ready_user_ids: string[];
   discussion_ready_user_ids: string[];
 }
 

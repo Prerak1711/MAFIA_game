@@ -396,6 +396,16 @@ export const mafiaApi = {
       (userId) => getLocalRuntime().castVote(userId, gameId, target_id)
     ),
 
+  markRoleRevealReady: (gameId: string) =>
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/games/${gameId}/role-reveal-ready`,
+          { method: 'POST' }
+        ),
+      (userId) => getLocalRuntime().markRoleRevealReady(userId, gameId)
+    ),
+
   markDiscussionReady: (gameId: string) =>
     runWithFallback(
       () =>

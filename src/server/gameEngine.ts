@@ -161,6 +161,7 @@ export interface InternalGame {
   private_results: PrivateInvestigationResult[];
   doctor_state: DoctorState | null;
   messages: ChatMessage[];
+  role_reveal_ready_user_ids: string[];
   discussion_ready_user_ids: string[];
   kill_credits: Record<string, number>;
   correct_vote_credits: Record<string, number>;
@@ -728,6 +729,7 @@ export class MafiaGameEngine {
         ? { doctor_id: doctorId, self_protect_used: false, last_protected_id: null }
         : null,
       messages: [],
+      role_reveal_ready_user_ids: [],
       discussion_ready_user_ids: [],
       kill_credits: {},
       correct_vote_credits: {},
@@ -882,6 +884,33 @@ export class MafiaGameEngine {
 
     if (allVoted) {
       this.resolveVotingAndAdvance(game);
+    } else {
+      this.notifyRoom(game.room_id);
+    }
+  }
+
+  markRoleRevealReady(gameId: string, userId: string): void {
+    const game = this.games.get(gameId);
+    if (!game) throw new MafiaError('ROOM_NOT_FOUND');
+    if (game.phase !== 'role_reveal') throw new MafiaError('WRONG_PHASE');
+    const player = game.players.find((p) => p.user_id === userId);
+    if (!player) throw new MafiaError('NOT_IN_ROOM');
+    if (!player.is_alive) throw new MafiaError('NOT_ALIVE');
+
+    if (!game.role_reveal_ready_user_ids.includes(userId)) {
+      game.role_reveal_ready_user_ids.push(userId);
+    }
+
+    // Advance immediately to Night once all alive connected human players acknowledge their role
+    const aliveConnectedHumans = game.players.filter(
+      (p) => p.is_alive && !p.is_bot && p.is_connected
+    );
+    const allHumansReady =
+      aliveConnectedHumans.length > 0 &&
+      aliveConnectedHumans.every((p) => game.role_reveal_ready_user_ids.includes(p.user_id));
+
+    if (allHumansReady) {
+      this.transitionToPhase(game, 'night');
     } else {
       this.notifyRoom(game.room_id);
     }
@@ -1145,6 +1174,7 @@ export class MafiaGameEngine {
     } else if (nextPhase === 'elimination') {
       game.phase_ends_at = now + durations.elimination * 1000;
     } else if (nextPhase === 'role_reveal') {
+      game.role_reveal_ready_user_ids = [];
       game.phase_ends_at = now + durations.role_reveal * 1000;
     }
 
@@ -1593,6 +1623,7 @@ export class MafiaGameEngine {
         eligible_voters_count: alivePlayers.length,
         night_submitted_count: nightSubmittedCount,
         night_eligible_count: eligibleNight.length,
+        role_reveal_ready_user_ids: [...internalGame.role_reveal_ready_user_ids],
         discussion_ready_user_ids: [...internalGame.discussion_ready_user_ids],
       },
       my_role: myRole,

@@ -30,6 +30,7 @@ import {
   TimerRing,
 } from '../components/DesignSystem';
 import { audioEngine, getVotingTickSoundKind } from '../services/audio';
+import { CinematicRoleRevealScreen } from '../roleReveal3d/CinematicRoleRevealScreen';
 
 interface PhaseCommonProps {
   snapshot: ClientGameSnapshot;
@@ -39,43 +40,15 @@ interface PhaseCommonProps {
 }
 
 /* ============================================================================
- * SCREEN 7 — ROLE REVEAL
+ * SCREEN 7 — ROLE REVEAL (Cinematic 3D Role Reveal + 2D Fallback)
  * ============================================================================ */
-export const RoleRevealScreen: React.FC<PhaseCommonProps> = ({
-  snapshot,
-  remainingSeconds,
-  totalPhaseSeconds,
-}) => {
-  const [revealed, setRevealed] = useState(false);
-  const myRole = snapshot.my_role;
+interface RoleRevealScreenProps extends PhaseCommonProps {
+  onAcknowledgeRoleReveal: () => Promise<void>;
+}
 
-  return (
-    <div className="min-h-screen bg-[#0E0E11] px-4 sm:px-8 py-8 flex flex-col items-center justify-center gap-6 animate-fade-slide">
-      <div className="flex flex-col items-center text-center gap-3">
-        <TimerRing
-          remainingSeconds={remainingSeconds}
-          totalSeconds={totalPhaseSeconds}
-          label="Night falls in"
-        />
-        <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#F2F2F2]">
-          Secret Role Assignment
-        </h1>
-        <p className="text-sm text-[#A0A0AB] max-w-md">
-          Tap the sealed dossier below to inspect your role privately. Tap again to conceal it.
-        </p>
-      </div>
-
-      {myRole && (
-        <RoleCard
-          role={myRole.role}
-          revealed={revealed}
-          onToggleReveal={() => setRevealed((r) => !r)}
-          teammates={myRole.teammates}
-        />
-      )}
-    </div>
-  );
-};
+export const RoleRevealScreen: React.FC<RoleRevealScreenProps> = (props) => (
+  <CinematicRoleRevealScreen {...props} />
+);
 
 /* ============================================================================
  * SCREEN 8 — NIGHT
