@@ -331,7 +331,7 @@ export default function App() {
       window.clearTimeout(connectTimer);
       rt.disconnect();
     };
-  }, [applySnapshot, autoStart, inviteCodeParam, refreshMeta, showToast]);
+  }, [applySnapshot, authReady, autoStart, firebaseUid, inviteCodeParam, refreshMeta, showToast]);
 
   // 250ms clock for crisp countdown ring + client-side idempotent advance_phase fallback (§5.2)
   useEffect(() => {
@@ -344,7 +344,9 @@ export default function App() {
   const currentPhase: GamePhase | null = activeGame?.phase ?? null;
 
   useEffect(() => {
-    if (!activeGame || activeGame.status !== 'playing') return;
+    if (!activeGame || !activeRoom || activeGame.status !== 'playing') return;
+    // Only the authoritative room host triggers client-side phase advance fallback
+    if (activeRoom.host_user_id !== userId) return;
     const syncedNow = nowMs + serverOffsetMs;
     const key = `${activeGame.id}:${activeGame.day_number}:${activeGame.phase}`;
     if (syncedNow >= activeGame.phase_ends_at + 400 && advanceCalledKeyRef.current !== key) {
@@ -354,7 +356,7 @@ export default function App() {
         .then((res) => applySnapshot(res.snapshot))
         .catch(() => {});
     }
-  }, [activeGame, applySnapshot, nowMs, serverOffsetMs]);
+  }, [activeGame, activeRoom, applySnapshot, nowMs, serverOffsetMs, userId]);
 
   // Synchronize background music directly with authoritative room & game phase state
   const currentMusicTrack = resolveMusicTrack({
@@ -480,7 +482,7 @@ export default function App() {
 
   const handleQuickSoloMatch = async () => {
     try {
-      const createRes = await mafiaApi.createRoom('fast', true);
+      const createRes = await mafiaApi.createRoom('fast', true, { allowGuestLocal: true });
       const roomId = createRes.snapshot.room?.id;
       if (roomId) {
         const botRes = await mafiaApi.addBots(roomId, 4);

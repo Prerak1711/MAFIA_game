@@ -1,0 +1,913 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import type { Duplex } from 'node:stream';
+import path from 'node:path';
+import express from 'express';
+import { WebSocketServer, WebSocket } from 'ws';
+import { MafiaGameEngine, type PersistedState } from './gameEngine.ts';
+import { BotOrchestrator } from './botOrchestrator.ts';
+import {
+  AuthVerificationError,
+  verifyFirebaseIdToken,
+  type TokenVerifier,
+  type VerifiedFirebaseUser,
+} from './firebaseAdmin.ts';
+import {
+  createRequireAuthMiddleware,
+  extractWebSocketToken,
+  requireVerifiedUid,
+  WS_SUBPROTOCOL,
+} from './authMiddleware.ts';
+import {
+  normalizeClientIp,
+  RateLimiterService,
+  type RateLimitPolicy,
+  type RateLimitPolicyName,
+  type RateLimitStore,
+} from './rateLimiter.ts';
+import {
+  isPlainObject,
+  validateAvatarId,
+  validateBooleanOptional,
+  validateBotCount,
+  validateChatBodyInput,
+  validateChatChannelInput,
+  validateEntityId,
+  validateExpectedPhase,
+  validateNightActionInput,
+  validateReactionInput,
+  validateRoomCode,
+  validateTimerPreset,
+  validateUsernameInput,
+} from './validation.ts';
+import {
+  MafiaError,
+  type ErrorCode,
+  type ReactionBroadcast,
+} from '../shared/types.ts';
+
+const DEFAULT_ALLOWED_ORIGINS = ['https://mafiagame-mu.vercel.app'];
+const DEV_ALLOWED_ORIGINS = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+];
+
+const MAX_SOCKETS_PER_UID = 5;
+const WS_MAX_PAYLOAD_BYTES = 4096;
+
+export function buildAllowedOrigins(isProduction: boolean, extraOrigins: string[] = []): Set<string> {
+  const configured = [process.env.CORS_ORIGINS, process.env.FRONTEND_URL, ...extraOrigins]
+    .filter(Boolean)
+    .flatMap((val) => String(val).split(','))
+    .map((origin) => origin.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+
+  return new Set([
+    ...DEFAULT_ALLOWED_ORIGINS,
+    ...configured,
+    ...(isProduction ? [] : DEV_ALLOWED_ORIGINS),
+  ]);
+}
+
+function mapMafiaErrorToHttpStatus(code: ErrorCode): number {
+  switch (code) {
+    case 'NOT_IN_ROOM':
+    case 'NOT_HOST':
+    case 'INVALID_CHANNEL':
+    case 'NOT_ALIVE':
+      return 403;
+    case 'ROOM_NOT_FOUND':
+      return 404;
+    case 'WRONG_PHASE':
+    case 'ALREADY_SUBMITTED':
+    case 'ROOM_FULL':
+    case 'NOT_ENOUGH_PLAYERS':
+    case 'NOT_ALL_READY':
+    case 'ALREADY_IN_ROOM':
+      return 409;
+    case 'RATE_LIMITED':
+      return 429;
+    case 'INVALID_USERNAME':
+    case 'INVALID_TARGET':
+    default:
+      return 400;
+  }
+}
+
+function logServerError(context: {
+  event: string;
+  method?: string;
+  path?: string;
+  uid?: string | null;
+  err: unknown;
+}): void {
+  const errObj = context.err instanceof Error ? context.err : null;
+  console.error(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      event: context.event,
+      method: context.method,
+      path: context.path,
+      uid: context.uid ?? undefined,
+      errorName: errObj?.name ?? 'UnknownError',
+      errorMessage: errObj?.message ?? 'Non-error thrown',
+      stack: errObj?.stack,
+    })
+  );
+}
+
+function writeUpgradeHttpError(
+  socket: Duplex,
+  statusCode: number,
+  statusText: string,
+  extraHeaders: Record<string, string> = {}
+): void {
+  const headerLines = [
+    `HTTP/1.1 ${statusCode} ${statusText}`,
+    'Connection: close',
+    'Content-Type: text/plain; charset=utf-8',
+    ...Object.entries(extraHeaders).map(([k, v]) => `${k}: ${v}`),
+    '',
+    statusText,
+  ];
+  try {
+    socket.write(headerLines.join('\r\n'));
+  } catch {
+    // Socket may already be closed
+  }
+  socket.destroy();
+}
+
+export interface CreateMafiaServerOptions {
+  isProduction?: boolean;
+  mountFrontend?: boolean;
+  initialState?: PersistedState;
+  onPersist?: (state: PersistedState) => void;
+  verifyToken?: TokenVerifier;
+  rateLimitStore?: RateLimitStore;
+  rateLimitPolicies?: Partial<Record<RateLimitPolicyName, RateLimitPolicy>>;
+  extraAllowedOrigins?: string[];
+  now?: () => number;
+  rng?: () => number;
+  enableTimers?: boolean;
+  /** Internal test hook: optionally inject a route throwing an unexpected error */
+  registerTestRoutes?: (app: express.Express) => void;
+}
+
+export interface MafiaServerInstance {
+  app: express.Express;
+  server: http.Server;
+  wss: WebSocketServer;
+  engine: MafiaGameEngine;
+  bots: BotOrchestrator;
+  rateLimiter: RateLimiterService;
+  close: () => Promise<void>;
+}
+
+export async function createMafiaServer(
+  options: CreateMafiaServerOptions = {}
+): Promise<MafiaServerInstance> {
+  const isProduction = options.isProduction ?? process.env.NODE_ENV === 'production';
+  const mountFrontend = options.mountFrontend ?? true;
+  const verifyToken = options.verifyToken ?? verifyFirebaseIdToken;
+  const nowFn = options.now ?? (() => Date.now());
+  const allowedOrigins = buildAllowedOrigins(isProduction, options.extraAllowedOrigins);
+
+  const rateLimiter = new RateLimiterService({
+    store: options.rateLimitStore,
+    policies: options.rateLimitPolicies,
+    nowFn,
+  });
+
+  // Track active WebSockets per verified Firebase UID for isolated per-user delivery
+  const clientSockets = new Map<string, Set<WebSocket>>();
+
+  const engine = new MafiaGameEngine(
+    {
+      onRoomUpdated: (roomId) => broadcastRoomSnapshot(roomId),
+      onPersist: (state) => options.onPersist?.(state),
+    },
+    {
+      initialState: options.initialState,
+      now: nowFn,
+      rng: options.rng,
+    }
+  );
+  const bots = new BotOrchestrator(engine);
+
+  function sendToUser(userId: string, payload: unknown): void {
+    const sockets = clientSockets.get(userId);
+    if (!sockets || sockets.size === 0) return;
+    const serialized = JSON.stringify(payload);
+    for (const ws of sockets) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(serialized);
+      }
+    }
+  }
+
+  function broadcastRoomSnapshot(roomId: string): void {
+    const members = engine.roomMembers.get(roomId) ?? [];
+    for (const member of members) {
+      if (member.is_bot) continue;
+      try {
+        const snapshot = engine.getClientSnapshot(roomId, member.user_id);
+        sendToUser(member.user_id, { type: 'snapshot', data: snapshot });
+      } catch {
+        // Member may have been removed concurrently
+      }
+    }
+  }
+
+  function broadcastRoomReaction(roomId: string, reaction: ReactionBroadcast): void {
+    const members = engine.roomMembers.get(roomId) ?? [];
+    for (const member of members) {
+      if (member.is_bot) continue;
+      sendToUser(member.user_id, { type: 'reaction', data: reaction });
+    }
+  }
+
+  function requireGameMembership(gameId: string, uid: string): { roomId: string } {
+    const game = engine.games.get(gameId);
+    if (!game || !engine.isRoomMember(game.room_id, uid)) {
+      throw new MafiaError('NOT_IN_ROOM', 'You are not a member of this match.');
+    }
+    return { roomId: game.room_id };
+  }
+
+  function handleError(req: express.Request, res: express.Response, err: unknown): void {
+    if (err instanceof AuthVerificationError) {
+      res.status(err.status).json({
+        error: { code: err.code, message: err.message },
+      });
+      return;
+    }
+    if (err instanceof MafiaError) {
+      res.status(mapMafiaErrorToHttpStatus(err.code)).json({
+        error: { code: err.code, message: err.message },
+      });
+      return;
+    }
+
+    logServerError({
+      event: 'unhandled_api_error',
+      method: req.method,
+      path: req.path,
+      uid: req.auth?.uid ?? null,
+      err,
+    });
+    res.status(500).json({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'An internal server error occurred.',
+      },
+    });
+  }
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Baseline security headers (intentionally omitting X-Frame-Options for embedded preview compatibility)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (isProduction || req.secure) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  // Origin-allowlisted CORS for Vercel frontend; never allows x-user-id
+  app.use((req, res, next) => {
+    const origin = req.headers.origin?.replace(/\/$/, '');
+    const isAllowed = Boolean(origin && allowedOrigins.has(origin));
+
+    if (isAllowed && origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+
+    if (req.method === 'OPTIONS') {
+      if (isAllowed || !origin) {
+        res.sendStatus(204);
+      } else {
+        res.status(403).json({
+          error: { code: 'CORS_DENIED', message: 'Origin not allowed.' },
+        });
+      }
+      return;
+    }
+
+    next();
+  });
+
+  // Strictly bounded JSON body parser
+  app.use(express.json({ limit: '16kb' }));
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err && typeof err === 'object') {
+        const parseErr = err as { type?: string; status?: number };
+        if (parseErr.type === 'entity.too.large' || parseErr.status === 413) {
+          res.status(413).json({
+            error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large.' },
+          });
+          return;
+        }
+        if (err instanceof SyntaxError && parseErr.status === 400) {
+          res.status(400).json({
+            error: { code: 'INVALID_JSON', message: 'Invalid JSON request body.' },
+          });
+          return;
+        }
+      }
+      next(err);
+    }
+  );
+
+  const requireAuth = createRequireAuthMiddleware(verifyToken);
+
+  // Public health check for Render monitoring
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, server_time: nowFn() });
+  });
+
+  // Public leaderboard (read-only, IP rate-limited)
+  app.get('/api/leaderboard', rateLimiter.middleware('publicRead'), (_req, res) => {
+    res.json({ leaderboard: engine.getLeaderboard(50) });
+  });
+
+  // Protected Profile & Session endpoints
+  app.post('/api/profile', requireAuth, rateLimiter.middleware('authProfile'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const username = validateUsernameInput(body.username);
+      const avatarId = validateAvatarId(body.avatar_id);
+      const profile = engine.upsertProfile(uid, username, avatarId);
+      res.json({ profile });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.get('/api/profile', requireAuth, rateLimiter.middleware('authProfile'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const profile = engine.getProfile(uid);
+      const stats = engine.getPlayerStats(uid);
+      const history = engine.getPlayerHistory(uid);
+      res.json({ profile, stats, history });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.get('/api/active-game', requireAuth, rateLimiter.middleware('authProfile'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const snapshot = engine.getClientSnapshot(null, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  // Room endpoints (all require verified Firebase Auth + membership/host validation)
+  app.post('/api/rooms', requireAuth, rateLimiter.middleware('roomCreate'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const timerPreset = validateTimerPreset(body.timer_preset);
+      const revealRoleOnDeath = validateBooleanOptional(
+        body.reveal_role_on_death,
+        'reveal_role_on_death'
+      );
+      const room = engine.createRoom(uid, {
+        timer_preset: timerPreset,
+        reveal_role_on_death: revealRoleOnDeath,
+      });
+      const snapshot = engine.getClientSnapshot(room.id, uid);
+      res.json({ room, snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/join', requireAuth, rateLimiter.middleware('roomJoin'), async (req, res) => {
+    const uid = req.auth?.uid ?? null;
+    const ip = normalizeClientIp(req.ip ?? req.socket.remoteAddress);
+    try {
+      const verifiedUid = requireVerifiedUid(req);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const code = validateRoomCode(body.code);
+      const room = engine.joinRoom(verifiedUid, code);
+      const snapshot = engine.getClientSnapshot(room.id, verifiedUid);
+      res.json({ room, snapshot });
+    } catch (err) {
+      if (err instanceof MafiaError && err.code === 'ROOM_NOT_FOUND') {
+        const failedLimit = await rateLimiter.check('roomJoinFailed', { uid, ip });
+        if (!failedLimit.allowed) {
+          res.setHeader('Retry-After', String(failedLimit.retryAfterSec));
+          res.status(429).json({
+            error: { code: 'RATE_LIMITED', message: failedLimit.message },
+          });
+          return;
+        }
+      }
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/leave', requireAuth, rateLimiter.middleware('roomAdmin'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      engine.requireRoomMember(roomId, uid);
+      engine.leaveRoom(roomId, uid);
+      res.json({ ok: true });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/ready', requireAuth, rateLimiter.middleware('roomAdmin'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      engine.requireRoomMember(roomId, uid);
+      const body = isPlainObject(req.body) ? req.body : {};
+      if (typeof body.is_ready !== 'boolean') {
+        throw new MafiaError('INVALID_TARGET', 'is_ready must be a boolean.');
+      }
+      engine.setReady(roomId, uid, body.is_ready);
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/kick', requireAuth, rateLimiter.middleware('roomAdmin'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      engine.requireRoomHost(roomId, uid);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const targetUserId = validateEntityId(body.target_user_id, 'INVALID_TARGET');
+      engine.kickMember(roomId, uid, targetUserId);
+      sendToUser(targetUserId, {
+        type: 'kicked',
+        data: { room_id: roomId },
+      });
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/settings', requireAuth, rateLimiter.middleware('roomAdmin'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      engine.requireRoomHost(roomId, uid);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const timerPreset = validateTimerPreset(body.timer_preset);
+      const revealRoleOnDeath = validateBooleanOptional(
+        body.reveal_role_on_death,
+        'reveal_role_on_death'
+      );
+      engine.updateRoomSettings(roomId, uid, {
+        timer_preset: timerPreset,
+        reveal_role_on_death: revealRoleOnDeath,
+      });
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/bots', requireAuth, rateLimiter.middleware('roomAdmin'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      const { room } = engine.requireRoomHost(roomId, uid);
+      if (room.status !== 'lobby') {
+        throw new MafiaError('WRONG_PHASE', 'Bots can only be added while in the lobby.');
+      }
+      const body = isPlainObject(req.body) ? req.body : {};
+      const count = validateBotCount(body.count);
+      const added = bots.addBotsToRoom(room.id, count);
+      const snapshot = engine.getClientSnapshot(room.id, uid);
+      res.json({ added, snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/start', requireAuth, rateLimiter.middleware('roomAdmin'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      engine.requireRoomHost(roomId, uid);
+      engine.startGame(roomId, uid);
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/play-again', requireAuth, rateLimiter.middleware('roomAdmin'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      engine.requireRoomMember(roomId, uid);
+      engine.returnToLobby(roomId, uid);
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/heartbeat', requireAuth, rateLimiter.middleware('gameAction'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      engine.requireRoomMember(roomId, uid);
+      engine.heartbeat(roomId, uid, true);
+      res.json({ ok: true, server_time: nowFn() });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/reaction', requireAuth, rateLimiter.middleware('reaction'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      const { member, members } = engine.requireRoomMember(roomId, uid);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const { emoji, targetName } = validateReactionInput(body.emoji, body.target_name, members);
+      broadcastRoomReaction(roomId, {
+        room_id: roomId,
+        sender_id: uid,
+        sender_name: member.username,
+        emoji,
+        target_name: targetName,
+        timestamp: nowFn(),
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  // Game action endpoints
+  app.post('/api/games/:gameId/night-action', requireAuth, rateLimiter.middleware('gameAction'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const gameId = validateEntityId(req.params.gameId, 'NOT_IN_ROOM');
+      const { roomId } = requireGameMembership(gameId, uid);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const action = validateNightActionInput(body.action);
+      const targetId = validateEntityId(body.target_id, 'INVALID_TARGET');
+      engine.submitNightAction(gameId, uid, action, targetId);
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/games/:gameId/vote', requireAuth, rateLimiter.middleware('gameAction'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const gameId = validateEntityId(req.params.gameId, 'NOT_IN_ROOM');
+      const { roomId } = requireGameMembership(gameId, uid);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const targetId =
+        body.target_id === null || body.target_id === undefined
+          ? null
+          : validateEntityId(body.target_id, 'INVALID_TARGET');
+      engine.castVote(gameId, uid, targetId);
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/games/:gameId/discussion-ready', requireAuth, rateLimiter.middleware('gameAction'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const gameId = validateEntityId(req.params.gameId, 'NOT_IN_ROOM');
+      const { roomId } = requireGameMembership(gameId, uid);
+      engine.markDiscussionReady(gameId, uid);
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/games/:gameId/messages', requireAuth, rateLimiter.middleware('gameAction'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const gameId = validateEntityId(req.params.gameId, 'NOT_IN_ROOM');
+      requireGameMembership(gameId, uid);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const channel = validateChatChannelInput(body.channel);
+      const text = validateChatBodyInput(body.body);
+      const message = engine.sendMessage(gameId, uid, channel, text);
+      res.json({ message });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/games/:gameId/advance', requireAuth, rateLimiter.middleware('gameAdvance'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const gameId = validateEntityId(req.params.gameId, 'NOT_IN_ROOM');
+      const body = isPlainObject(req.body) ? req.body : {};
+      const expectedPhase = validateExpectedPhase(body.expected_phase);
+      engine.advancePhaseByHost(gameId, uid, expectedPhase);
+      const game = engine.games.get(gameId);
+      const snapshot = engine.getClientSnapshot(game?.room_id ?? null, uid);
+      res.json({ snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
+  // Optional test-only routes hook
+  if (options.registerTestRoutes) {
+    options.registerTestRoutes(app);
+  }
+
+  // Return JSON 404 for unknown API paths
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: { code: 'NOT_FOUND', message: 'API route not found.' } });
+  });
+
+  // Global fallback Express error handler — never leaks stack traces or raw internals
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      handleError(req, res, err);
+    }
+  );
+
+  // Frontend serving (Vite dev middleware in dev, dist in prod when present)
+  if (mountFrontend) {
+    if (!isProduction) {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true, hmr: false },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      const indexHtmlPath = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtmlPath)) {
+        app.use(express.static(distDir));
+        app.get('*', (_req, res) => {
+          res.sendFile(indexHtmlPath);
+        });
+      } else {
+        app.get('/', (_req, res) => {
+          res.json({ ok: true, service: 'mafia-multiplayer-backend' });
+        });
+      }
+    }
+  }
+
+  const server = http.createServer(app);
+
+  // Authenticated WebSocket server using manual HTTP upgrade verification
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: WS_MAX_PAYLOAD_BYTES,
+    handleProtocols: (protocols) => {
+      // Echo only the application subprotocol, never the bearer.<token> entry
+      if (protocols.has(WS_SUBPROTOCOL)) {
+        return WS_SUBPROTOCOL;
+      }
+      return false;
+    },
+  });
+
+  function attachAuthenticatedSocket(ws: WebSocket, verifiedUser: VerifiedFirebaseUser): void {
+    const uid = verifiedUser.uid;
+    let set = clientSockets.get(uid);
+    if (!set) {
+      set = new Set();
+      clientSockets.set(uid, set);
+    }
+
+    // Cap concurrent sockets per UID to protect server memory
+    if (set.size >= MAX_SOCKETS_PER_UID) {
+      const oldest = set.values().next().value;
+      if (oldest) {
+        set.delete(oldest);
+        try {
+          oldest.close(1008, 'Too many concurrent sessions');
+        } catch {
+          // Ignore close errors
+        }
+      }
+    }
+    set.add(ws);
+
+    const activeRoom = engine.findUserActiveRoom(uid);
+    if (activeRoom && engine.isRoomMember(activeRoom.id, uid)) {
+      engine.heartbeat(activeRoom.id, uid, true);
+      try {
+        const snapshot = engine.getClientSnapshot(activeRoom.id, uid);
+        ws.send(JSON.stringify({ type: 'snapshot', data: snapshot }));
+      } catch {
+        // Ignore if membership changed concurrently
+      }
+    }
+
+    ws.on('message', (raw) => {
+      try {
+        const text = typeof raw === 'string' ? raw : Buffer.from(raw as Buffer).toString('utf8');
+        if (text.length > WS_MAX_PAYLOAD_BYTES) {
+          ws.close(1009, 'Message too large');
+          return;
+        }
+        const msg = JSON.parse(text) as { type?: unknown };
+        if (msg && typeof msg === 'object' && msg.type === 'ping') {
+          // Always resolve room server-side from verified UID — never trust client-supplied roomId
+          const room = engine.findUserActiveRoom(uid);
+          if (room && engine.isRoomMember(room.id, uid)) {
+            engine.heartbeat(room.id, uid, true);
+          }
+          ws.send(JSON.stringify({ type: 'pong', server_time: nowFn() }));
+        }
+      } catch {
+        // Ignore malformed frames
+      }
+    });
+
+    ws.on('close', () => {
+      const s = clientSockets.get(uid);
+      if (s) {
+        s.delete(ws);
+        if (s.size === 0) {
+          clientSockets.delete(uid);
+        }
+      }
+    });
+  }
+
+  server.on('upgrade', async (req, socket, head) => {
+    let pathname = '';
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      pathname = url.pathname;
+    } catch {
+      writeUpgradeHttpError(socket, 400, 'Bad Request');
+      return;
+    }
+
+    if (pathname !== '/ws') {
+      writeUpgradeHttpError(socket, 404, 'Not Found');
+      return;
+    }
+
+    // 1. Validate Origin header when provided (all browser WebSocket clients send Origin)
+    const rawOrigin = req.headers.origin;
+    if (typeof rawOrigin === 'string') {
+      const normalizedOrigin = rawOrigin.trim().replace(/\/$/, '');
+      if (!allowedOrigins.has(normalizedOrigin)) {
+        writeUpgradeHttpError(socket, 403, 'Forbidden');
+        return;
+      }
+    }
+
+    // 2. Enforce IP-based WebSocket handshake rate limit before token verification
+    const forwardedFor = req.headers['x-forwarded-for'];
+    const clientIp = normalizeClientIp(
+      typeof forwardedFor === 'string'
+        ? forwardedFor.split(',')[0]
+        : req.socket.remoteAddress
+    );
+    const ipLimit = await rateLimiter.check('wsConnect', { ip: clientIp });
+    if (!ipLimit.allowed) {
+      writeUpgradeHttpError(socket, 429, 'Too Many Requests', {
+        'Retry-After': String(ipLimit.retryAfterSec),
+      });
+      return;
+    }
+
+    // 3. Extract Firebase ID token strictly from Authorization or Sec-WebSocket-Protocol
+    const token = extractWebSocketToken(req);
+    if (!token) {
+      writeUpgradeHttpError(socket, 401, 'Unauthorized');
+      return;
+    }
+
+    // 4. Cryptographically verify Firebase ID token BEFORE completing upgrade
+    let verifiedUser: VerifiedFirebaseUser;
+    try {
+      verifiedUser = await verifyToken(token);
+    } catch (err) {
+      if (err instanceof AuthVerificationError && err.status === 503) {
+        writeUpgradeHttpError(socket, 503, 'Service Unavailable');
+      } else {
+        writeUpgradeHttpError(socket, 401, 'Unauthorized');
+      }
+      return;
+    }
+
+    // 5. Enforce UID-based WebSocket rate limit (IP quota already checked in step 2)
+    const uidLimit = await rateLimiter.check('wsConnect', {
+      uid: verifiedUser.uid,
+    });
+    if (!uidLimit.allowed) {
+      writeUpgradeHttpError(socket, 429, 'Too Many Requests', {
+        'Retry-After': String(uidLimit.retryAfterSec),
+      });
+      return;
+    }
+
+    // 6. Upgrade connection and bind exclusively to verified UID
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      attachAuthenticatedSocket(ws, verifiedUser);
+    });
+  });
+
+  const timersEnabled = options.enableTimers ?? true;
+  let wsKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  let gameTickTimer: ReturnType<typeof setInterval> | null = null;
+
+  if (timersEnabled) {
+    // Protocol-level WebSocket keepalive every 30s for Render reverse proxy stability
+    wsKeepaliveTimer = setInterval(() => {
+      for (const client of wss.clients) {
+        if (client.readyState === WebSocket.OPEN) {
+          client.ping();
+        }
+      }
+    }, 30_000);
+
+    // Server authoritative timer ticker (1s granularity for crisp countdowns + bots)
+    gameTickTimer = setInterval(() => {
+      engine.tick();
+      bots.tickBots();
+    }, 1000);
+  }
+
+  async function close(): Promise<void> {
+    if (wsKeepaliveTimer) clearInterval(wsKeepaliveTimer);
+    if (gameTickTimer) clearInterval(gameTickTimer);
+    for (const client of wss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // Ignore
+      }
+    }
+    clientSockets.clear();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    if (server.listening) {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  }
+
+  return {
+    app,
+    server,
+    wss,
+    engine,
+    bots,
+    rateLimiter,
+    close,
+  };
+}

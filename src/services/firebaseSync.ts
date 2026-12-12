@@ -207,12 +207,12 @@ export async function hydrateAndEnsureCloudAccount(
         username: displayName,
         avatarId,
         isPublic: true,
-        gamesPlayed: mergedStats.games_played,
-        wins: mergedStats.wins,
-        winsAsMafia: mergedStats.wins_as_mafia,
-        winsAsTown: mergedStats.wins_as_town,
-        kills: mergedStats.kills,
-        correctVotes: mergedStats.correct_votes,
+        gamesPlayed: 0,
+        wins: 0,
+        winsAsMafia: 0,
+        winsAsTown: 0,
+        kills: 0,
+        correctVotes: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -368,38 +368,58 @@ export async function syncCloudMatchOutcome(
   if (!lbSnap.exists()) return;
 
   const existingLb = lbSnap.data();
+  const existingGamesPlayed = Number(existingLb.gamesPlayed ?? 0);
+  const existingWins = Number(existingLb.wins ?? 0);
+  const existingWinsAsMafia = Number(existingLb.winsAsMafia ?? 0);
+  const existingWinsAsTown = Number(existingLb.winsAsTown ?? 0);
+  const existingKills = Number(existingLb.kills ?? 0);
+  const existingCorrectVotes = Number(existingLb.correctVotes ?? 0);
+
+  // Enforce bounded single-match increments to match Firestore security rules
   const merged = mergeMonotonicStats(
     uid,
     {
-      games_played: Number(existingLb.gamesPlayed ?? 0),
-      wins: Number(existingLb.wins ?? 0),
-      wins_as_mafia: Number(existingLb.winsAsMafia ?? 0),
-      wins_as_town: Number(existingLb.winsAsTown ?? 0),
-      kills: Number(existingLb.kills ?? 0),
-      correct_votes: Number(existingLb.correctVotes ?? 0),
+      games_played: existingGamesPlayed,
+      wins: existingWins,
+      wins_as_mafia: existingWinsAsMafia,
+      wins_as_town: existingWinsAsTown,
+      kills: existingKills,
+      correct_votes: existingCorrectVotes,
     },
     localStats
   );
+
+  const boundedGamesPlayed = Math.min(existingGamesPlayed + 1, merged.games_played);
+  const gamesDelta = boundedGamesPlayed - existingGamesPlayed;
+  const boundedWins = Math.min(existingWins + gamesDelta, merged.wins);
+  const boundedWinsAsMafia = Math.min(existingWinsAsMafia + gamesDelta, merged.wins_as_mafia);
+  const boundedWinsAsTown = Math.min(
+    existingWinsAsTown + gamesDelta,
+    Math.max(existingWinsAsTown, boundedWins - boundedWinsAsMafia),
+    merged.wins_as_town
+  );
+  const boundedKills = Math.min(existingKills + 10, merged.kills);
+  const boundedCorrectVotes = Math.min(existingCorrectVotes + 10, merged.correct_votes);
 
   const batch = writeBatch(db);
   let hasWrite = false;
 
   const statsChanged =
-    merged.games_played > Number(existingLb.gamesPlayed ?? 0) ||
-    merged.wins > Number(existingLb.wins ?? 0) ||
-    merged.wins_as_mafia > Number(existingLb.winsAsMafia ?? 0) ||
-    merged.wins_as_town > Number(existingLb.winsAsTown ?? 0) ||
-    merged.kills > Number(existingLb.kills ?? 0) ||
-    merged.correct_votes > Number(existingLb.correctVotes ?? 0);
+    boundedGamesPlayed > existingGamesPlayed ||
+    boundedWins > existingWins ||
+    boundedWinsAsMafia > existingWinsAsMafia ||
+    boundedWinsAsTown > existingWinsAsTown ||
+    boundedKills > existingKills ||
+    boundedCorrectVotes > existingCorrectVotes;
 
   if (statsChanged) {
     batch.update(lbRef, {
-      gamesPlayed: merged.games_played,
-      wins: merged.wins,
-      winsAsMafia: merged.wins_as_mafia,
-      winsAsTown: merged.wins_as_town,
-      kills: merged.kills,
-      correctVotes: merged.correct_votes,
+      gamesPlayed: boundedGamesPlayed,
+      wins: boundedWins,
+      winsAsMafia: boundedWinsAsMafia,
+      winsAsTown: boundedWinsAsTown,
+      kills: boundedKills,
+      correctVotes: boundedCorrectVotes,
       updatedAt: serverTimestamp(),
     });
     hasWrite = true;
@@ -419,8 +439,9 @@ export async function syncCloudMatchOutcome(
 
     if (!existingMatch.exists()) {
       const role: Role = VALID_ROLES.has(latestMatch.role) ? latestMatch.role : 'civilian';
-      const team: Team = VALID_TEAMS.has(latestMatch.team) ? latestMatch.team : 'town';
+      const team: Team = role === 'mafia' || role === 'godfather' ? 'mafia' : 'town';
       const winner: Team = VALID_TEAMS.has(latestMatch.winner) ? latestMatch.winner : 'town';
+      const won = team === winner;
       const daysPlayed = Math.max(
         BLUEPRINT_DAYS_MIN,
         Math.min(BLUEPRINT_DAYS_MAX, Math.floor(latestMatch.days_played || 1))
@@ -438,7 +459,7 @@ export async function syncCloudMatchOutcome(
         team,
         winner,
         survived: Boolean(latestMatch.survived),
-        won: Boolean(latestMatch.won),
+        won,
         daysPlayed,
         playerCount,
         status: 'completed',

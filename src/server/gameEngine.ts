@@ -34,6 +34,19 @@ function randomId(): string {
   return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/**
+ * Cryptographically strong uniform float in [0, 1) using Web Crypto CSPRNG.
+ * Used by default for room code generation and role deck shuffling.
+ */
+export function secureRandomFloat(): number {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    return buf[0] / 0x100000000;
+  }
+  return Math.random();
+}
+
 // Unambiguous room-code alphabet from §5.7 (no 0/O/1/I)
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const MIN_PLAYERS = 5;
@@ -91,7 +104,7 @@ export function roleToTeam(role: Role): Team {
   return role === 'mafia' || role === 'godfather' ? 'mafia' : 'town';
 }
 
-export function generateRoomCode(rng: () => number = Math.random): string {
+export function generateRoomCode(rng: () => number = secureRandomFloat): string {
   let code = '';
   for (let i = 0; i < 6; i++) {
     const idx = Math.floor(rng() * ROOM_CODE_ALPHABET.length);
@@ -100,7 +113,7 @@ export function generateRoomCode(rng: () => number = Math.random): string {
   return code;
 }
 
-export function shuffleArray<T>(items: T[], rng: () => number = Math.random): T[] {
+export function shuffleArray<T>(items: T[], rng: () => number = secureRandomFloat): T[] {
   const copy = [...items];
   for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
@@ -174,6 +187,7 @@ export class MafiaGameEngine {
 
   private rateLimitBuckets = new Map<string, number[]>();
   private failedJoinBuckets = new Map<string, number[]>();
+  private advancingGames = new Set<string>();
   private callbacks: EngineCallbacks;
   private nowFn: () => number;
   private rng: () => number;
@@ -184,7 +198,7 @@ export class MafiaGameEngine {
   ) {
     this.callbacks = callbacks;
     this.nowFn = options.now ?? (() => Date.now());
-    this.rng = options.rng ?? Math.random;
+    this.rng = options.rng ?? secureRandomFloat;
 
     if (options.initialState) {
       for (const p of Object.values(options.initialState.profiles ?? {})) {
@@ -363,6 +377,47 @@ export class MafiaGameEngine {
       }
     }
     return null;
+  }
+
+  isRoomMember(roomId: string, userId: string): boolean {
+    const room = this.rooms.get(roomId);
+    if (!room) return false;
+    const members = this.roomMembers.get(roomId);
+    if (!members) return false;
+    return members.some((m) => m.user_id === userId);
+  }
+
+  isRoomHost(roomId: string, userId: string): boolean {
+    const room = this.rooms.get(roomId);
+    if (!room) return false;
+    return room.host_user_id === userId && this.isRoomMember(roomId, userId);
+  }
+
+  /**
+   * Verifies room membership uniformly without leaking whether a roomId exists.
+   */
+  requireRoomMember(
+    roomId: string,
+    userId: string
+  ): { room: Room; member: RoomMember; members: RoomMember[] } {
+    const room = this.rooms.get(roomId);
+    const members = room ? this.roomMembers.get(roomId) ?? [] : [];
+    const member = members.find((m) => m.user_id === userId);
+    if (!room || !member) {
+      throw new MafiaError('NOT_IN_ROOM', 'You are not a member of this room.');
+    }
+    return { room, member, members };
+  }
+
+  requireRoomHost(
+    roomId: string,
+    userId: string
+  ): { room: Room; member: RoomMember; members: RoomMember[] } {
+    const result = this.requireRoomMember(roomId, userId);
+    if (result.room.host_user_id !== userId) {
+      throw new MafiaError('NOT_HOST', 'Only the room host can perform this action.');
+    }
+    return result;
   }
 
   createRoom(
@@ -917,8 +972,45 @@ export class MafiaGameEngine {
   }
 
   /**
+   * Host-authorized phase advancement for external API requests.
+   * Enforces room membership, server-side host authorization, active match state,
+   * expected phase match, server-side phase timer expiry, and atomic transition lock.
+   */
+  advancePhaseByHost(
+    gameId: string,
+    requesterId: string,
+    expectedPhase?: GamePhase
+  ): GamePhase {
+    const game = this.games.get(gameId);
+    if (!game) {
+      throw new MafiaError('NOT_IN_ROOM', 'You do not have access to this match.');
+    }
+    const room = this.rooms.get(game.room_id);
+    if (!room || !this.isRoomMember(room.id, requesterId)) {
+      throw new MafiaError('NOT_IN_ROOM', 'You must be a member of this room.');
+    }
+    if (room.host_user_id !== requesterId) {
+      throw new MafiaError('NOT_HOST', 'Only the room host can advance the game phase.');
+    }
+    if (game.status !== 'playing' || game.phase === 'game_over') {
+      throw new MafiaError('WRONG_PHASE', 'This match is not in an active phase.');
+    }
+    if (expectedPhase && game.phase !== expectedPhase) {
+      throw new MafiaError('WRONG_PHASE', 'Game phase has already changed.');
+    }
+    if (this.nowFn() < game.phase_ends_at) {
+      throw new MafiaError('WRONG_PHASE', 'Phase timer has not expired yet.');
+    }
+    if (this.advancingGames.has(game.id)) {
+      throw new MafiaError('WRONG_PHASE', 'Phase transition already in progress.');
+    }
+    return this.advancePhase(game.id, { expectedPhase });
+  }
+
+  /**
    * Idempotent phase advancement (§5.2).
    * Advances only when now >= phase_ends_at (or when force=true in deterministic tests).
+   * Guarded by an atomic per-game transition lock to prevent double-advancement races.
    */
   advancePhase(
     gameId: string,
@@ -935,38 +1027,45 @@ export class MafiaGameEngine {
     if (!options.force && this.nowFn() < game.phase_ends_at) {
       return game.phase;
     }
-
-    switch (game.phase) {
-      case 'role_reveal':
-        this.transitionToPhase(game, 'night');
-        break;
-      case 'night':
-        this.resolveNightAndAdvance(game);
-        break;
-      case 'morning':
-        this.transitionToPhase(game, 'discussion');
-        break;
-      case 'discussion':
-        this.transitionToPhase(game, 'voting');
-        break;
-      case 'voting':
-        this.resolveVotingAndAdvance(game);
-        break;
-      case 'elimination': {
-        const winner = this.checkWinCondition(game);
-        if (winner) {
-          this.finishGame(game, winner);
-        } else {
-          game.day_number += 1;
-          this.transitionToPhase(game, 'night');
-        }
-        break;
-      }
-      default:
-        break;
+    if (this.advancingGames.has(game.id)) {
+      return game.phase;
     }
 
-    return game.phase;
+    this.advancingGames.add(game.id);
+    try {
+      switch (game.phase) {
+        case 'role_reveal':
+          this.transitionToPhase(game, 'night');
+          break;
+        case 'night':
+          this.resolveNightAndAdvance(game);
+          break;
+        case 'morning':
+          this.transitionToPhase(game, 'discussion');
+          break;
+        case 'discussion':
+          this.transitionToPhase(game, 'voting');
+          break;
+        case 'voting':
+          this.resolveVotingAndAdvance(game);
+          break;
+        case 'elimination': {
+          const winner = this.checkWinCondition(game);
+          if (winner) {
+            this.finishGame(game, winner);
+          } else {
+            game.day_number += 1;
+            this.transitionToPhase(game, 'night');
+          }
+          break;
+        }
+        default:
+          break;
+      }
+      return game.phase;
+    } finally {
+      this.advancingGames.delete(game.id);
+    }
   }
 
   /**

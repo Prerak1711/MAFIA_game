@@ -1,3 +1,4 @@
+import { auth } from '../firebase';
 import {
   MafiaError,
   type ChatChannel,
@@ -16,6 +17,9 @@ import { getLocalRuntime } from './localRuntime';
 
 const USER_ID_KEY = 'mafia_user_id_v1';
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
+const WS_SUBPROTOCOL = 'mafia-v1';
+const WS_BEARER_PREFIX = 'bearer.';
+
 let activeAuthUserId: string | null = null;
 
 export function setActiveAuthUserId(uid: string | null): void {
@@ -35,7 +39,10 @@ export function getOrCreateSessionUserId(): string {
   return id;
 }
 
-export const ERROR_MESSAGES: Record<ErrorCode, string> = {
+export const ERROR_MESSAGES: Record<
+  ErrorCode | 'AUTH_REQUIRED' | 'INVALID_TOKEN' | 'TOKEN_EXPIRED' | 'AUTH_UNAVAILABLE',
+  string
+> = {
   NOT_IN_ROOM: 'You are not currently in that room.',
   WRONG_PHASE: 'That action is not available in the current phase.',
   NOT_ALIVE: 'Eliminated players cannot perform this action.',
@@ -50,6 +57,10 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   INVALID_USERNAME: 'Please choose a name between 2 and 20 characters.',
   ALREADY_IN_ROOM: 'You are already in this room.',
   INVALID_CHANNEL: 'You do not have access to post in that channel.',
+  AUTH_REQUIRED: 'Please sign in with Google to play online multiplayer.',
+  INVALID_TOKEN: 'Your authentication session is invalid. Please sign in again.',
+  TOKEN_EXPIRED: 'Your session expired. Please sign in again.',
+  AUTH_UNAVAILABLE: 'Authentication service is temporarily unavailable.',
 };
 
 export class ApiError extends Error {
@@ -67,8 +78,7 @@ let probePromise: Promise<ResolvedTransportMode> | null = null;
 
 /**
  * Checks once whether the live Express + WebSocket backend is mounted at /api/health.
- * Falls back cleanly to the isomorphic LocalMafiaRuntime on static hosts (e.g. Vercel)
- * so there are zero 404 storms or failing WebSocket reconnect loops.
+ * Falls back cleanly to the isomorphic LocalMafiaRuntime on static hosts without a backend.
  */
 export async function detectTransportMode(): Promise<'remote' | 'local'> {
   if (transportMode !== 'unknown') return transportMode;
@@ -104,6 +114,16 @@ export async function detectTransportMode(): Promise<'remote' | 'local'> {
   return probePromise;
 }
 
+async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return null;
+  try {
+    return await currentUser.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
 function mapLocalError(err: unknown): never {
   if (err instanceof MafiaError) {
     const mapped =
@@ -113,14 +133,35 @@ function mapLocalError(err: unknown): never {
   throw new ApiError('UNKNOWN_ERROR', err instanceof Error ? err.message : 'Request failed.');
 }
 
+interface FallbackOptions {
+  /** Require signed-in Firebase user when remote backend is active */
+  requireRemoteAuth?: boolean;
+  /** Force local solo runtime regardless of backend availability */
+  preferLocal?: boolean;
+  /** Public endpoint that does not require Authorization header */
+  isPublic?: boolean;
+}
+
 async function runWithFallback<T>(
   remoteCall: () => Promise<T>,
-  localCall: (userId: string) => T
+  localCall: (userId: string) => T,
+  options: FallbackOptions = {}
 ): Promise<T> {
   const mode = await detectTransportMode();
   const userId = getOrCreateSessionUserId();
 
-  if (mode === 'local') {
+  if (options.preferLocal || mode === 'local') {
+    try {
+      return localCall(userId);
+    } catch (err) {
+      mapLocalError(err);
+    }
+  }
+
+  if (!options.isPublic && !auth.currentUser) {
+    if (options.requireRemoteAuth) {
+      throw new ApiError('AUTH_REQUIRED', ERROR_MESSAGES.AUTH_REQUIRED);
+    }
     try {
       return localCall(userId);
     } catch (err) {
@@ -133,15 +174,24 @@ async function runWithFallback<T>(
 
 async function apiRequest<T>(
   path: string,
-  options: { method?: string; body?: unknown } = {}
+  options: { method?: string; body?: unknown; isPublic?: boolean } = {},
+  isRetry = false
 ): Promise<T> {
-  const userId = getOrCreateSessionUserId();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+
+  if (!options.isPublic) {
+    const token = await getFirebaseIdToken(isRetry);
+    if (!token) {
+      throw new ApiError('AUTH_REQUIRED', ERROR_MESSAGES.AUTH_REQUIRED);
+    }
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const res = await fetch(`${API_BASE}${path}`, {
     method: options.method ?? 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-user-id': userId,
-    },
+    headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
@@ -149,11 +199,22 @@ async function apiRequest<T>(
     error?: { code?: string; message?: string };
   } & T;
 
+  // Retry once with a freshly refreshed Firebase ID token if the token just expired
+  if (
+    res.status === 401 &&
+    !options.isPublic &&
+    !isRetry &&
+    auth.currentUser &&
+    (data.error?.code === 'TOKEN_EXPIRED' || data.error?.code === 'INVALID_TOKEN')
+  ) {
+    return apiRequest<T>(path, options, true);
+  }
+
   if (!res.ok) {
     const code = data.error?.code ?? 'UNKNOWN_ERROR';
     const mapped =
       code in ERROR_MESSAGES
-        ? ERROR_MESSAGES[code as ErrorCode]
+        ? ERROR_MESSAGES[code as keyof typeof ERROR_MESSAGES]
         : data.error?.message ?? 'Request failed.';
     throw new ApiError(code, data.error?.message || mapped);
   }
@@ -184,8 +245,12 @@ export const mafiaApi = {
 
   getLeaderboard: () =>
     runWithFallback(
-      () => apiRequest<{ leaderboard: LeaderboardEntry[] }>('/api/leaderboard'),
-      () => getLocalRuntime().getLeaderboard()
+      () =>
+        apiRequest<{ leaderboard: LeaderboardEntry[] }>('/api/leaderboard', {
+          isPublic: true,
+        }),
+      () => getLocalRuntime().getLeaderboard(),
+      { isPublic: true }
     ),
 
   getActiveGame: () =>
@@ -194,14 +259,19 @@ export const mafiaApi = {
       (userId) => getLocalRuntime().getActiveGame(userId)
     ),
 
-  createRoom: (timer_preset: TimerPreset, reveal_role_on_death: boolean) =>
+  createRoom: (
+    timer_preset: TimerPreset,
+    reveal_role_on_death: boolean,
+    options?: { allowGuestLocal?: boolean }
+  ) =>
     runWithFallback(
       () =>
         apiRequest<{ snapshot: ClientGameSnapshot }>('/api/rooms', {
           method: 'POST',
           body: { timer_preset, reveal_role_on_death },
         }),
-      (userId) => getLocalRuntime().createRoom(userId, timer_preset, reveal_role_on_death)
+      (userId) => getLocalRuntime().createRoom(userId, timer_preset, reveal_role_on_death),
+      { requireRemoteAuth: !options?.allowGuestLocal }
     ),
 
   joinRoom: (code: string) =>
@@ -211,7 +281,8 @@ export const mafiaApi = {
           method: 'POST',
           body: { code },
         }),
-      (userId) => getLocalRuntime().joinRoom(userId, code)
+      (userId) => getLocalRuntime().joinRoom(userId, code),
+      { requireRemoteAuth: true }
     ),
 
   leaveRoom: (roomId: string) =>
@@ -373,10 +444,10 @@ export class MafiaRealtimeClient {
     detectTransportMode()
       .then((mode) => {
         if (this.closedManually) return;
-        if (mode === 'local') {
+        if (mode === 'local' || !auth.currentUser) {
           this.connectLocal();
         } else {
-          this.openSocket();
+          void this.openSocket();
         }
       })
       .catch(() => {
@@ -395,22 +466,29 @@ export class MafiaRealtimeClient {
     });
   }
 
-  private openSocket(): void {
+  private async openSocket(): Promise<void> {
     if (this.closedManually) return;
-    const userId = getOrCreateSessionUserId();
+    const token = await getFirebaseIdToken(this.consecutiveFailures > 0);
+    if (this.closedManually) return;
+    if (!token) {
+      // Signed out while reconnecting; stay offline without sending unauthenticated WS requests
+      this.listeners.onConnectionChange(false);
+      return;
+    }
 
     let wsUrl: string;
     if (API_BASE) {
       const parsed = new URL(API_BASE);
       const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-      wsUrl = `${wsProto}//${parsed.host}/ws?userId=${encodeURIComponent(userId)}`;
+      wsUrl = `${wsProto}//${parsed.host}/ws`;
     } else {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      wsUrl = `${proto}//${window.location.host}/ws?userId=${encodeURIComponent(userId)}`;
+      wsUrl = `${proto}//${window.location.host}/ws`;
     }
 
     try {
-      const ws = new WebSocket(wsUrl);
+      // Pass Firebase ID token via Sec-WebSocket-Protocol (never in URL query parameters)
+      const ws = new WebSocket(wsUrl, [WS_SUBPROTOCOL, `${WS_BEARER_PREFIX}${token}`]);
       this.ws = ws;
 
       ws.onopen = () => {
@@ -448,11 +526,12 @@ export class MafiaRealtimeClient {
           window.clearInterval(this.pingTimer);
           this.pingTimer = null;
         }
-        if (!this.closedManually) {
+        if (!this.closedManually && auth.currentUser) {
           this.consecutiveFailures += 1;
-          // Exponential backoff up to 15s; stop spamming if WS isn't supported
           const delay = Math.min(15_000, 1500 * Math.pow(2, this.consecutiveFailures - 1));
-          this.reconnectTimer = window.setTimeout(() => this.openSocket(), delay);
+          this.reconnectTimer = window.setTimeout(() => {
+            void this.openSocket();
+          }, delay);
         }
       };
 

@@ -180,11 +180,16 @@ service cloud.firestore {
         && data.team is string
         && data.team.size() <= 10
         && data.team in ['mafia', 'town']
+        && (
+          (data.role in ['mafia', 'godfather'] && data.team == 'mafia')
+          || (data.role in ['detective', 'doctor', 'civilian'] && data.team == 'town')
+        )
         && data.winner is string
         && data.winner.size() <= 10
         && data.winner in ['mafia', 'town']
         && data.survived is bool
         && data.won is bool
+        && data.won == (data.team == data.winner)
         && data.daysPlayed is int
         && data.daysPlayed >= 1
         && data.daysPlayed <= 100
@@ -280,6 +285,12 @@ service cloud.firestore {
         && isValidId(userId)
         && isOwner(userId)
         && isValidLeaderboardProfile(incoming(), userId)
+        && incoming().gamesPlayed == 0
+        && incoming().wins == 0
+        && incoming().winsAsMafia == 0
+        && incoming().winsAsTown == 0
+        && incoming().kills == 0
+        && incoming().correctVotes == 0
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/users/$(userId))
@@ -294,11 +305,18 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().gamesPlayed >= existing().gamesPlayed
+        && incoming().gamesPlayed <= existing().gamesPlayed + 1
         && incoming().wins >= existing().wins
+        && incoming().wins <= existing().wins + 1
+        && (incoming().wins - existing().wins) <= (incoming().gamesPlayed - existing().gamesPlayed)
         && incoming().winsAsMafia >= existing().winsAsMafia
+        && incoming().winsAsMafia <= existing().winsAsMafia + 1
         && incoming().winsAsTown >= existing().winsAsTown
+        && incoming().winsAsTown <= existing().winsAsTown + 1
         && incoming().kills >= existing().kills
+        && incoming().kills <= existing().kills + 10
         && incoming().correctVotes >= existing().correctVotes
+        && incoming().correctVotes <= existing().correctVotes + 10
         && (
           // Action: Sync alias and portrait change
           incoming().diff(existing()).affectedKeys().hasOnly(['username', 'avatarId', 'updatedAt'])
