@@ -83,10 +83,45 @@ export class ApiError extends Error {
 type ResolvedTransportMode = 'remote' | 'local';
 type TransportMode = 'unknown' | ResolvedTransportMode;
 let transportMode: TransportMode = 'unknown';
+let resolvedApiBase: string = API_BASE;
+let backendDatabaseConfigured = false;
 let probePromise: Promise<ResolvedTransportMode> | null = null;
 
+export function isBackendDatabaseConfigured(): boolean {
+  return backendDatabaseConfigured;
+}
+
+async function probeHealthEndpoint(
+  base: string,
+  timeoutMs: number
+): Promise<{ ok: boolean; databaseConfigured: boolean }> {
+  try {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    const res = await fetch(`${base}/api/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    window.clearTimeout(timeout);
+    if (!res.ok) return { ok: false, databaseConfigured: false };
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!contentType.includes('application/json')) return { ok: false, databaseConfigured: false };
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      database_configured?: boolean;
+    } | null;
+    return {
+      ok: json?.ok === true,
+      databaseConfigured: json?.database_configured === true,
+    };
+  } catch {
+    return { ok: false, databaseConfigured: false };
+  }
+}
+
 /**
- * Checks once whether the live Express + WebSocket backend is mounted at /api/health.
+ * Checks once whether a live Express + WebSocket backend is mounted on same-origin
+ * (e.g. AI Studio preview / local full-stack dev) or at VITE_API_BASE_URL (e.g. Vercel -> Render).
  * Falls back cleanly to the isomorphic LocalMafiaRuntime on static hosts without a backend.
  */
 export async function detectTransportMode(): Promise<'remote' | 'local'> {
@@ -94,28 +129,27 @@ export async function detectTransportMode(): Promise<'remote' | 'local'> {
   if (probePromise) return probePromise;
 
   probePromise = (async () => {
-    try {
-      const controller = new AbortController();
-      const timeoutMs = API_BASE ? 12_000 : 3_000;
-      const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
-      const res = await fetch(`${API_BASE}/api/health`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      window.clearTimeout(timeout);
-      if (res.ok) {
-        const contentType = res.headers.get('content-type') ?? '';
-        if (contentType.includes('application/json')) {
-          const json = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-          if (json?.ok === true) {
-            transportMode = 'remote';
-            return 'remote';
-          }
-        }
-      }
-    } catch {
-      // Fall through to local mode
+    // 1. Prefer co-hosted same-origin Express backend when present (zero CORS, uses local server env)
+    const sameOrigin = await probeHealthEndpoint('', 2_500);
+    if (sameOrigin.ok) {
+      resolvedApiBase = '';
+      backendDatabaseConfigured = sameOrigin.databaseConfigured;
+      transportMode = 'remote';
+      return 'remote';
     }
+
+    // 2. Otherwise use configured remote API base (e.g. Vercel frontend -> Render backend)
+    if (API_BASE) {
+      const remote = await probeHealthEndpoint(API_BASE, 12_000);
+      if (remote.ok) {
+        resolvedApiBase = API_BASE;
+        backendDatabaseConfigured = remote.databaseConfigured;
+        transportMode = 'remote';
+        return 'remote';
+      }
+    }
+
+    backendDatabaseConfigured = false;
     transportMode = 'local';
     return 'local';
   })();
@@ -195,7 +229,7 @@ async function apiRequest<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${resolvedApiBase}${path}`, {
     method: options.method ?? 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -514,8 +548,8 @@ export class MafiaRealtimeClient {
     }
 
     let wsUrl: string;
-    if (API_BASE) {
-      const parsed = new URL(API_BASE);
+    if (resolvedApiBase) {
+      const parsed = new URL(resolvedApiBase);
       const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
       wsUrl = `${wsProto}//${parsed.host}/ws`;
     } else {

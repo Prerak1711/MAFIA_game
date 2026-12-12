@@ -325,6 +325,8 @@ export interface PlayerStats {
   user_id: string;
   games_played: number;
   wins: number;
+  losses?: number;
+  win_rate?: number;
   wins_as_mafia: number;
   wins_as_town: number;
   kills: number;
@@ -337,6 +339,7 @@ export interface LeaderboardEntry {
   avatar_id: number;
   games_played: number;
   wins: number;
+  losses?: number;
   win_rate: number;
   rank: number;
 }

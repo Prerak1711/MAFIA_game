@@ -44,8 +44,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     setAvatarId(profile.avatar_id);
   }, [profile.username, profile.avatar_id]);
 
+  const losses = stats.losses ?? Math.max(0, stats.games_played - stats.wins);
   const winRate =
-    stats.games_played > 0 ? Math.round((stats.wins / stats.games_played) * 100) : 0;
+    stats.win_rate !== undefined
+      ? Math.round(stats.win_rate)
+      : stats.games_played > 0
+      ? Math.round((stats.wins / stats.games_played) * 100)
+      : 0;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,11 +113,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {[
           { label: 'Matches', value: stats.games_played },
-          { label: 'Total Wins', value: stats.wins },
+          { label: 'Wins', value: stats.wins },
+          { label: 'Losses', value: losses },
           { label: 'Win Rate', value: `${winRate}%` },
           { label: 'Town Wins', value: stats.wins_as_town },
           { label: 'Mafia Wins', value: stats.wins_as_mafia },
-          { label: 'Correct Votes', value: stats.correct_votes },
         ].map((item) => (
           <div
             key={item.label}

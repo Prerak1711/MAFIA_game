@@ -47,8 +47,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 }) => {
   const [launchingSolo, setLaunchingSolo] = useState(false);
 
+  const losses = stats.losses ?? Math.max(0, stats.games_played - stats.wins);
   const winRate =
-    stats.games_played > 0 ? Math.round((stats.wins / stats.games_played) * 100) : 0;
+    stats.win_rate !== undefined
+      ? Math.round(stats.win_rate)
+      : stats.games_played > 0
+      ? Math.round((stats.wins / stats.games_played) * 100)
+      : 0;
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-8 py-6 sm:py-10 space-y-8 animate-fade-slide">
@@ -62,7 +67,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               {profile.username}
             </h1>
             <p className="text-xs text-[#A0A0AB] mt-0.5 tabular-nums">
-              {stats.games_played} Matches · {stats.wins} Wins · {winRate}% Win Rate
+              {stats.games_played} Matches · {stats.wins}W – {losses}L · {winRate}% Win Rate
             </p>
           </div>
         </div>

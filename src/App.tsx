@@ -23,7 +23,9 @@ import {
 } from './shared/types';
 import {
   MafiaRealtimeClient,
+  detectTransportMode,
   getOrCreateSessionUserId,
+  isBackendDatabaseConfigured,
   mafiaApi,
 } from './services/api';
 import {
@@ -174,19 +176,28 @@ export default function App() {
 
   const refreshMeta = useCallback(async () => {
     try {
+      await detectTransportMode();
       const [profRes, lbRes] = await Promise.all([
         mafiaApi.getProfile(),
         mafiaApi.getLeaderboard(),
       ]);
-      setProfile((prev) => profRes.profile ?? prev);
-      setStats((prev) =>
-        profRes.stats.games_played >= prev.games_played ? profRes.stats : prev
-      );
-      if (profRes.history.length > 0) {
-        setHistory((prev) => {
-          const seen = new Set(profRes.history.map((h) => h.game_id));
-          return [...profRes.history, ...prev.filter((h) => !seen.has(h.game_id))];
-        });
+      const useAuthoritativeServerDb = isBackendDatabaseConfigured();
+
+      if (useAuthoritativeServerDb) {
+        setProfile(profRes.profile);
+        setStats(profRes.stats);
+        setHistory(profRes.history);
+      } else {
+        setProfile((prev) => profRes.profile ?? prev);
+        setStats((prev) =>
+          profRes.stats.games_played >= prev.games_played ? profRes.stats : prev
+        );
+        if (profRes.history.length > 0) {
+          setHistory((prev) => {
+            const seen = new Set(profRes.history.map((h) => h.game_id));
+            return [...profRes.history, ...prev.filter((h) => !seen.has(h.game_id))];
+          });
+        }
       }
       setLeaderboard(lbRes.leaderboard);
       return {
@@ -199,7 +210,7 @@ export default function App() {
     }
   }, []);
 
-  // Hydrate Firebase Firestore profile, stats, audio settings, and match history once authenticated
+  // Restore profile, stats, and match history once authenticated with Google
   const firebaseUid = firebaseUser?.uid ?? null;
   useEffect(() => {
     if (!authReady) return;
@@ -211,6 +222,8 @@ export default function App() {
     }
 
     let active = true;
+    let unsubscribeLeaderboard: (() => void) | null = null;
+
     const hydrate = async () => {
       // Prevent duplicate concurrent or repeated profile initialization for the same UID
       if (
@@ -221,6 +234,42 @@ export default function App() {
       }
       hydratingUidRef.current = firebaseUid;
       try {
+        await detectTransportMode();
+        const useAuthoritativeServerDb = isBackendDatabaseConfigured();
+
+        if (useAuthoritativeServerDb) {
+          // Backend Supabase PostgreSQL is authoritative: restore directly from /api/profile
+          const serverMeta = await mafiaApi.getProfile();
+          const lbRes = await mafiaApi.getLeaderboard().catch(() => null);
+          if (!active) return;
+
+          if (!serverMeta.profile) {
+            const defaultName = (
+              firebaseUser.displayName?.trim() ||
+              firebaseUser.email?.split('@')[0]?.trim() ||
+              'Operative'
+            ).slice(0, 20);
+            const saved = await mafiaApi.saveProfile(
+              defaultName.length >= 2 ? defaultName : 'Operative',
+              0
+            );
+            if (!active) return;
+            setProfile(saved.profile);
+          } else {
+            setProfile(serverMeta.profile);
+          }
+
+          cloudHydratedUidRef.current = firebaseUid;
+          setStats(serverMeta.stats);
+          setHistory(serverMeta.history);
+          if (lbRes) {
+            setLeaderboard(lbRes.leaderboard);
+          }
+          setCloudLeaderboard(null);
+          return;
+        }
+
+        // Fallback when backend PostgreSQL is not yet configured: keep existing Firestore sync working
         const localMeta = await mafiaApi.getProfile().catch(() => null);
         const cloud = await hydrateAndEnsureCloudAccount(firebaseUser, {
           displayName: localMeta?.profile?.username ?? profile?.username ?? null,
@@ -239,7 +288,6 @@ export default function App() {
           return [...cloud.history, ...prev.filter((h) => !seen.has(h.game_id))];
         });
 
-        // Mirror cloud alias & avatar into the active room runtime only if missing or changed
         const needsServerSync =
           !localMeta?.profile ||
           localMeta.profile.username !== cloud.profile.username ||
@@ -249,10 +297,14 @@ export default function App() {
             .saveProfile(cloud.profile.username, cloud.profile.avatar_id)
             .catch(() => {});
         }
+
+        unsubscribeLeaderboard = subscribeCloudLeaderboard((entries) => {
+          if (active) setCloudLeaderboard(entries);
+        });
       } catch (err) {
         hydratingUidRef.current = null;
         if (!active) return;
-        const msg = err instanceof Error ? err.message : 'Unable to sync with Firebase.';
+        const msg = err instanceof Error ? err.message : 'Unable to sync player account.';
         if (msg.includes('Quota exceeded')) {
           showToast(
             'Daily Firestore free-tier quota exceeded. Quota resets at midnight Pacific.',
@@ -264,16 +316,12 @@ export default function App() {
 
     void hydrate();
 
-    const unsubscribeLeaderboard = subscribeCloudLeaderboard((entries) => {
-      if (active) setCloudLeaderboard(entries);
-    });
-
     return () => {
       active = false;
       if (cloudHydratedUidRef.current !== firebaseUid) {
         hydratingUidRef.current = null;
       }
-      unsubscribeLeaderboard();
+      unsubscribeLeaderboard?.();
     };
   }, [authReady, firebaseUid]);
 
@@ -413,7 +461,8 @@ export default function App() {
           audioEngine.play(won ? 'victory' : 'defeat');
         }
         void refreshMeta().then((meta) => {
-          if (firebaseUser && meta) {
+          // Only use client Firestore fallback when server PostgreSQL database is not configured
+          if (firebaseUser && meta && !isBackendDatabaseConfigured()) {
             void syncCloudMatchOutcome(
               firebaseUser,
               meta.history[0] ?? null,
@@ -467,7 +516,7 @@ export default function App() {
   const handleCompleteOnboarding = async (username: string, avatarId: number) => {
     const res = await mafiaApi.saveProfile(username, avatarId);
     setProfile(res.profile);
-    if (firebaseUser) {
+    if (firebaseUser && !isBackendDatabaseConfigured()) {
       try {
         await saveCloudProfile(firebaseUser, username, avatarId, audioSettings);
       } catch {
@@ -481,7 +530,7 @@ export default function App() {
   const handleGoogleSignIn = async () => {
     const signedInUser = await signIn();
     if (signedInUser) {
-      showToast(`Signed in as ${signedInUser.email ?? 'Google Account'}. Cloud sync active.`);
+      showToast(`Signed in as ${signedInUser.email ?? 'Google Account'}. Account sync active.`);
     }
   };
 
@@ -490,13 +539,30 @@ export default function App() {
     hydratingUidRef.current = null;
     setSnapshot(null);
     setReactions([]);
+    setProfile(null);
+    setHistory([]);
+    setStats({
+      user_id: getOrCreateSessionUserId(),
+      games_played: 0,
+      wins: 0,
+      losses: 0,
+      win_rate: 0,
+      wins_as_mafia: 0,
+      wins_as_town: 0,
+      kills: 0,
+      correct_votes: 0,
+    });
     await logOut();
-    showToast('Signed out of Google Cloud Sync.');
+    showToast('Signed out.');
   };
 
   const handleUpdateAudio = (next: AudioSettings) => {
     setAudioSettings(next);
-    if (firebaseUser && cloudHydratedUidRef.current === firebaseUser.uid) {
+    if (
+      firebaseUser &&
+      !isBackendDatabaseConfigured() &&
+      cloudHydratedUidRef.current === firebaseUser.uid
+    ) {
       void saveCloudAudioSettings(firebaseUser, next).catch(() => {});
     }
   };

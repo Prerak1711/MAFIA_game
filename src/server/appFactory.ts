@@ -4,8 +4,17 @@ import type { Duplex } from 'node:stream';
 import path from 'node:path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { MafiaGameEngine, type PersistedState, type VoiceLifecycleEvent } from './gameEngine.ts';
+import {
+  MafiaGameEngine,
+  type CompletedMatchEvent,
+  type PersistedState,
+  type VoiceLifecycleEvent,
+} from './gameEngine.ts';
 import { BotOrchestrator } from './botOrchestrator.ts';
+import {
+  createSupabaseRepositoryFromEnv,
+  type PersistentDatabaseRepository,
+} from './supabaseDb.ts';
 import { getLiveKitConfig } from './voiceConfig.ts';
 import { resolveVoiceAccess } from './voiceAccess.ts';
 import {
@@ -66,7 +75,13 @@ const MAX_SOCKETS_PER_UID = 5;
 const WS_MAX_PAYLOAD_BYTES = 4096;
 
 export function buildAllowedOrigins(isProduction: boolean, extraOrigins: string[] = []): Set<string> {
-  const configured = [process.env.CORS_ORIGINS, process.env.FRONTEND_URL, ...extraOrigins]
+  const configured = [
+    process.env.CORS_ORIGINS,
+    process.env.FRONTEND_URL,
+    process.env.APP_URL,
+    process.env.RENDER_EXTERNAL_URL,
+    ...extraOrigins,
+  ]
     .filter(Boolean)
     .flatMap((val) => String(val).split(','))
     .map((origin) => origin.trim().replace(/\/$/, ''))
@@ -77,6 +92,15 @@ export function buildAllowedOrigins(isProduction: boolean, extraOrigins: string[
     ...configured,
     ...(isProduction ? [] : DEV_ALLOWED_ORIGINS),
   ]);
+}
+
+function isSameOriginHost(origin: string | undefined, hostHeader: string | undefined): boolean {
+  if (!origin || !hostHeader) return false;
+  try {
+    return new URL(origin).host.toLowerCase() === hostHeader.trim().toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 function mapMafiaErrorToHttpStatus(code: ErrorCode): number {
@@ -163,6 +187,8 @@ export interface CreateMafiaServerOptions {
   enableTimers?: boolean;
   /** Optional custom LiveKit transport adapter (for deterministic tests) */
   voiceAdapter?: VoiceTransportAdapter | null;
+  /** Optional custom PostgreSQL repository (defaults to Supabase when SUPABASE_URL + SUPABASE_SECRET_KEY are set) */
+  database?: PersistentDatabaseRepository | null;
   /** Internal test hook: optionally inject a route throwing an unexpected error */
   registerTestRoutes?: (app: express.Express) => void;
 }
@@ -175,6 +201,8 @@ export interface MafiaServerInstance {
   bots: BotOrchestrator;
   rateLimiter: RateLimiterService;
   voiceService: VoiceService;
+  database: PersistentDatabaseRepository | null;
+  flushPendingPersistence: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -202,6 +230,47 @@ export async function createMafiaServer(
     return cfg ? new LiveKitVoiceTransportAdapter(cfg) : null;
   })();
   const voiceService = new VoiceService(resolvedVoiceAdapter, nowFn);
+
+  const database: PersistentDatabaseRepository | null =
+    options.database !== undefined ? options.database : createSupabaseRepositoryFromEnv();
+  const pendingMatchWrites = new Set<Promise<void>>();
+  const persistedMatchIds = new Set<string>();
+  const verifiedEmailsByUid = new Map<string, string>();
+
+  async function flushPendingPersistence(): Promise<void> {
+    if (pendingMatchWrites.size === 0) return;
+    await Promise.allSettled(Array.from(pendingMatchWrites));
+  }
+
+  function handleMatchCompleted(event: CompletedMatchEvent): void {
+    if (!database?.isConfigured) return;
+    // Process-level deduplication backed by DB-level primary key + unique constraints
+    if (persistedMatchIds.has(event.match_id)) return;
+    persistedMatchIds.add(event.match_id);
+
+    const job = database
+      .recordCompletedMatch({
+        ...event,
+        players: event.players.map((p) => ({
+          ...p,
+          email: verifiedEmailsByUid.get(p.user_id) ?? null,
+        })),
+      })
+      .then(() => undefined)
+      .catch((err) => {
+        // Release in-memory deduplication lock only on transient failure so retry is possible
+        persistedMatchIds.delete(event.match_id);
+        logServerError({
+          event: 'match_persistence_failed',
+          err,
+        });
+      })
+      .finally(() => {
+        pendingMatchWrites.delete(job);
+      });
+
+    pendingMatchWrites.add(job);
+  }
 
   function broadcastVoiceSync(
     roomId: string,
@@ -253,6 +322,7 @@ export async function createMafiaServer(
       onRoomUpdated: (roomId) => broadcastRoomSnapshot(roomId),
       onPersist: (state) => options.onPersist?.(state),
       onVoiceLifecycleEvent: (evt) => handleVoiceLifecycleEvent(evt),
+      onMatchCompleted: (evt) => handleMatchCompleted(evt),
     },
     {
       initialState: options.initialState,
@@ -304,17 +374,42 @@ export async function createMafiaServer(
 
   /**
    * Ensures a verified Firebase user has a server-side profile record (e.g., after
-   * a Render cold start resets ephemeral memory) using strictly verified JWT claims.
+   * a Render cold start resets ephemeral memory) using strictly verified JWT claims
+   * and restores/ensures their permanent database profile when configured.
    */
-  function ensureAuthenticatedProfile(req: express.Request): string {
+  async function ensureAuthenticatedProfile(req: express.Request): Promise<string> {
     const uid = requireVerifiedUid(req);
+    const verifiedEmail = req.auth?.email ?? null;
+    if (verifiedEmail) {
+      verifiedEmailsByUid.set(uid, verifiedEmail);
+    }
+
+    const candidate =
+      req.auth?.name?.trim() ||
+      req.auth?.email?.split('@')[0]?.trim() ||
+      'Operative';
+    const cleaned = candidate.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 20);
+    const safeUsername = cleaned.length >= 2 ? cleaned : 'Operative';
+
+    if (database?.isConfigured) {
+      const dbProfile = await database.ensureUser({
+        uid,
+        email: verifiedEmail,
+        username: engine.getProfile(uid)?.username ?? safeUsername,
+        avatar_id: engine.getProfile(uid)?.avatar_id ?? 0,
+      });
+      const currentMem = engine.getProfile(uid);
+      if (
+        !currentMem ||
+        currentMem.username !== dbProfile.username ||
+        currentMem.avatar_id !== dbProfile.avatar_id
+      ) {
+        engine.upsertProfile(uid, dbProfile.username, dbProfile.avatar_id);
+      }
+      return uid;
+    }
+
     if (!engine.getProfile(uid)) {
-      const candidate =
-        req.auth?.name?.trim() ||
-        req.auth?.email?.split('@')[0]?.trim() ||
-        'Operative';
-      const cleaned = candidate.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 20);
-      const safeUsername = cleaned.length >= 2 ? cleaned : 'Operative';
       engine.upsertProfile(uid, safeUsername, 0);
     }
     return uid;
@@ -365,10 +460,12 @@ export async function createMafiaServer(
     next();
   });
 
-  // Origin-allowlisted CORS for Vercel frontend; never allows x-user-id
+  // Origin-allowlisted CORS for Vercel frontend & same-origin co-hosted apps; never allows x-user-id
   app.use((req, res, next) => {
     const origin = req.headers.origin?.replace(/\/$/, '');
-    const isAllowed = Boolean(origin && allowedOrigins.has(origin));
+    const isAllowed = Boolean(
+      origin && (allowedOrigins.has(origin) || isSameOriginHost(origin, req.headers.host))
+    );
 
     if (isAllowed && origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -428,31 +525,74 @@ export async function createMafiaServer(
       ok: true,
       server_time: nowFn(),
       voice_enabled: voiceService.isEnabled(),
+      database_configured: Boolean(database?.isConfigured),
     });
   });
 
-  // Public leaderboard (read-only, IP rate-limited)
-  app.get('/api/leaderboard', rateLimiter.middleware('publicRead'), (_req, res) => {
-    res.json({ leaderboard: engine.getLeaderboard(50) });
+  // Public leaderboard (read-only, IP rate-limited, strictly PII-free)
+  app.get('/api/leaderboard', rateLimiter.middleware('publicRead'), async (req, res) => {
+    try {
+      await flushPendingPersistence();
+      if (database?.isConfigured) {
+        const leaderboard = await database.getLeaderboard(50);
+        res.json({ leaderboard });
+        return;
+      }
+      res.json({ leaderboard: engine.getLeaderboard(50) });
+    } catch (err) {
+      handleError(req, res, err);
+    }
   });
 
   // Protected Profile & Session endpoints
-  app.post('/api/profile', requireAuth, rateLimiter.middleware('authProfile'), (req, res) => {
+  app.post('/api/profile', requireAuth, rateLimiter.middleware('authProfile'), async (req, res) => {
     try {
       const uid = requireVerifiedUid(req);
+      const verifiedEmail = req.auth?.email ?? null;
+      if (verifiedEmail) verifiedEmailsByUid.set(uid, verifiedEmail);
+
       const body = isPlainObject(req.body) ? req.body : {};
       const username = validateUsernameInput(body.username);
       const avatarId = validateAvatarId(body.avatar_id);
-      const profile = engine.upsertProfile(uid, username, avatarId);
+
+      let profile = engine.upsertProfile(uid, username, avatarId);
+      if (database?.isConfigured) {
+        profile = await database.upsertUserProfile({
+          uid,
+          email: verifiedEmail,
+          username: profile.username,
+          avatar_id: profile.avatar_id,
+        });
+      }
       res.json({ profile });
     } catch (err) {
       handleError(req, res, err);
     }
   });
 
-  app.get('/api/profile', requireAuth, rateLimiter.middleware('authProfile'), (req, res) => {
+  app.get('/api/profile', requireAuth, rateLimiter.middleware('authProfile'), async (req, res) => {
     try {
       const uid = requireVerifiedUid(req);
+      if (req.auth?.email) verifiedEmailsByUid.set(uid, req.auth.email);
+
+      await flushPendingPersistence();
+
+      if (database?.isConfigured) {
+        const bundle = await database.getUserProfileAndStats(uid);
+        if (bundle.profile) {
+          const mem = engine.getProfile(uid);
+          if (
+            !mem ||
+            mem.username !== bundle.profile.username ||
+            mem.avatar_id !== bundle.profile.avatar_id
+          ) {
+            engine.upsertProfile(uid, bundle.profile.username, bundle.profile.avatar_id);
+          }
+        }
+        res.json(bundle);
+        return;
+      }
+
       const profile = engine.getProfile(uid);
       const stats = engine.getPlayerStats(uid);
       const history = engine.getPlayerHistory(uid);
@@ -473,9 +613,9 @@ export async function createMafiaServer(
   });
 
   // Room endpoints (all require verified Firebase Auth + membership/host validation)
-  app.post('/api/rooms', requireAuth, rateLimiter.middleware('roomCreate'), (req, res) => {
+  app.post('/api/rooms', requireAuth, rateLimiter.middleware('roomCreate'), async (req, res) => {
     try {
-      const uid = ensureAuthenticatedProfile(req);
+      const uid = await ensureAuthenticatedProfile(req);
       const body = isPlainObject(req.body) ? req.body : {};
       const timerPreset = validateTimerPreset(body.timer_preset);
       const revealRoleOnDeath = validateBooleanOptional(
@@ -497,7 +637,7 @@ export async function createMafiaServer(
     const uid = req.auth?.uid ?? null;
     const ip = normalizeClientIp(req.ip ?? req.socket.remoteAddress);
     try {
-      const verifiedUid = ensureAuthenticatedProfile(req);
+      const verifiedUid = await ensureAuthenticatedProfile(req);
       const body = isPlainObject(req.body) ? req.body : {};
       const code = validateRoomCode(body.code);
       const room = engine.joinRoom(verifiedUid, code);
@@ -938,7 +1078,7 @@ export async function createMafiaServer(
     const rawOrigin = req.headers.origin;
     if (typeof rawOrigin === 'string') {
       const normalizedOrigin = rawOrigin.trim().replace(/\/$/, '');
-      if (!allowedOrigins.has(normalizedOrigin)) {
+      if (!allowedOrigins.has(normalizedOrigin) && !isSameOriginHost(normalizedOrigin, req.headers.host)) {
         writeUpgradeHttpError(socket, 403, 'Forbidden');
         return;
       }
@@ -1020,6 +1160,7 @@ export async function createMafiaServer(
   async function close(): Promise<void> {
     if (wsKeepaliveTimer) clearInterval(wsKeepaliveTimer);
     if (gameTickTimer) clearInterval(gameTickTimer);
+    await flushPendingPersistence();
     for (const client of wss.clients) {
       try {
         client.terminate();
@@ -1044,6 +1185,8 @@ export async function createMafiaServer(
     bots,
     rateLimiter,
     voiceService,
+    database,
+    flushPendingPersistence,
     close,
   };
 }

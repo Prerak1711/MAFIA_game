@@ -201,10 +201,36 @@ export type VoiceLifecycleEvent =
       nextPhase: GamePhase;
     };
 
+export interface CompletedMatchPlayerEvent {
+  user_id: string;
+  username: string;
+  avatar_id: number;
+  role: Role;
+  team: Team;
+  survived: boolean;
+  won: boolean;
+  kills: number;
+  correct_votes: number;
+}
+
+export interface CompletedMatchEvent {
+  match_id: string;
+  room_id: string;
+  room_code: string;
+  winner_team: Team;
+  days_played: number;
+  player_count: number;
+  human_count: number;
+  started_at: string;
+  ended_at: string;
+  players: CompletedMatchPlayerEvent[];
+}
+
 export interface EngineCallbacks {
   onRoomUpdated?: (roomId: string) => void;
   onPersist?: (state: PersistedState) => void;
   onVoiceLifecycleEvent?: (event: VoiceLifecycleEvent) => void;
+  onMatchCompleted?: (event: CompletedMatchEvent) => void;
 }
 
 export class MafiaGameEngine {
@@ -361,17 +387,28 @@ export class MafiaGameEngine {
   }
 
   getPlayerStats(userId: string): PlayerStats {
-    return (
-      this.stats.get(userId) ?? {
+    const raw = this.stats.get(userId);
+    if (!raw) {
+      return {
         user_id: userId,
         games_played: 0,
         wins: 0,
+        losses: 0,
+        win_rate: 0,
         wins_as_mafia: 0,
         wins_as_town: 0,
         kills: 0,
         correct_votes: 0,
-      }
-    );
+      };
+    }
+    const losses = Math.max(0, raw.games_played - raw.wins);
+    const win_rate =
+      raw.games_played > 0 ? Math.round((raw.wins / raw.games_played) * 10000) / 100 : 0;
+    return {
+      ...raw,
+      losses,
+      win_rate,
+    };
   }
 
   getPlayerHistory(userId: string): GameHistoryEntry[] {
@@ -392,6 +429,7 @@ export class MafiaGameEngine {
         avatar_id: profile.avatar_id,
         games_played: st.games_played,
         wins: st.wins,
+        losses: Math.max(0, st.games_played - st.wins),
         win_rate: Math.round(winRate * 1000) / 10,
       });
     }
@@ -1533,6 +1571,11 @@ export class MafiaGameEngine {
   }
 
   private finishGame(game: InternalGame, winner: Team): void {
+    // Idempotency guard: never process or emit completion statistics twice for the same match
+    if (game.status === 'finished') {
+      return;
+    }
+
     const now = this.nowFn();
     const room = this.rooms.get(game.room_id);
     const prevScopes = room ? computeActiveVoiceScopeKeys(room, game) : [];
@@ -1544,6 +1587,7 @@ export class MafiaGameEngine {
 
     // Reveal all roles on game end
     const allRoles: Array<{ user_id: string; role: Role }> = [];
+    const completedHumanPlayers: CompletedMatchPlayerEvent[] = [];
     for (const p of game.players) {
       const secret = game.roles[p.user_id];
       p.revealed_role = secret.role;
@@ -1552,6 +1596,9 @@ export class MafiaGameEngine {
       // Write game_history & player_stats (§6.3)
       if (!p.is_bot) {
         const won = secret.team === winner;
+        const playerKills = game.kill_credits[p.user_id] ?? 0;
+        const playerCorrectVotes = game.correct_vote_credits[p.user_id] ?? 0;
+
         this.history.push({
           game_id: game.id,
           user_id: p.user_id,
@@ -1572,9 +1619,24 @@ export class MafiaGameEngine {
           if (secret.team === 'mafia') st.wins_as_mafia += 1;
           else st.wins_as_town += 1;
         }
-        st.kills += game.kill_credits[p.user_id] ?? 0;
-        st.correct_votes += game.correct_vote_credits[p.user_id] ?? 0;
+        st.losses = Math.max(0, st.games_played - st.wins);
+        st.win_rate =
+          st.games_played > 0 ? Math.round((st.wins / st.games_played) * 10000) / 100 : 0;
+        st.kills += playerKills;
+        st.correct_votes += playerCorrectVotes;
         this.stats.set(p.user_id, st);
+
+        completedHumanPlayers.push({
+          user_id: p.user_id,
+          username: p.username,
+          avatar_id: p.avatar_id,
+          role: secret.role,
+          team: secret.team,
+          survived: p.is_alive,
+          won,
+          kills: playerKills,
+          correct_votes: playerCorrectVotes,
+        });
       }
     }
 
@@ -1592,6 +1654,21 @@ export class MafiaGameEngine {
         roomId: game.room_id,
         closedScopeKeys,
         nextPhase: 'game_over',
+      });
+    }
+
+    if (completedHumanPlayers.length > 0) {
+      this.callbacks.onMatchCompleted?.({
+        match_id: game.id,
+        room_id: game.room_id,
+        room_code: room?.code ?? '------',
+        winner_team: winner,
+        days_played: Math.max(1, game.day_number),
+        player_count: game.players.length,
+        human_count: completedHumanPlayers.length,
+        started_at: game.started_at,
+        ended_at: game.ended_at,
+        players: completedHumanPlayers,
       });
     }
 
