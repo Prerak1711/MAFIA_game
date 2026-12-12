@@ -30,7 +30,12 @@ import {
   TimerRing,
 } from '../components/DesignSystem';
 import { audioEngine, getVotingTickSoundKind } from '../services/audio';
+import { useVoice } from '../voice/VoiceProvider';
 import { CinematicRoleRevealScreen } from '../roleReveal3d/CinematicRoleRevealScreen';
+import {
+  CinematicNightPhaseScreen,
+  type NightActionSubmitResult,
+} from '../night3d/CinematicNightPhaseScreen';
 
 interface PhaseCommonProps {
   snapshot: ClientGameSnapshot;
@@ -51,343 +56,19 @@ export const RoleRevealScreen: React.FC<RoleRevealScreenProps> = (props) => (
 );
 
 /* ============================================================================
- * SCREEN 8 — NIGHT
+ * SCREEN 8 — NIGHT (Cinematic 3D Noir City Plaza + 2D Fallback)
  * ============================================================================ */
 interface NightScreenProps extends PhaseCommonProps {
-  onSubmitNightAction: (action: NightActionKind, targetId: string) => Promise<void>;
+  onSubmitNightAction: (
+    action: NightActionKind,
+    targetId: string
+  ) => Promise<NightActionSubmitResult | void>;
   onSendMessage: (channel: ChatChannel, body: string) => Promise<void>;
 }
 
-export const NightScreen: React.FC<NightScreenProps> = ({
-  snapshot,
-  currentUserId,
-  remainingSeconds,
-  totalPhaseSeconds,
-  onSubmitNightAction,
-  onSendMessage,
-}) => {
-  const game = snapshot.game!;
-  const myRole = snapshot.my_role!;
-  const me = game.players.find((p) => p.user_id === currentUserId);
-  const isAlive = Boolean(me?.is_alive);
-
-  const [selectedTarget, setSelectedTarget] = useState<string | null>(
-    snapshot.my_night_target_id
-  );
-  const [submitting, setSubmitting] = useState(false);
-  const [watchCount, setWatchCount] = useState(0);
-  const [chatChannel, setChatChannel] = useState<ChatChannel>(
-    !isAlive ? 'dead' : myRole.team === 'mafia' ? 'mafia' : 'day'
-  );
-
-  const actionKind: NightActionKind | null = useMemo(() => {
-    if (!isAlive) return null;
-    if (myRole.team === 'mafia') return 'kill';
-    if (myRole.role === 'detective') return 'investigate';
-    if (myRole.role === 'doctor') return 'protect';
-    return null;
-  }, [isAlive, myRole]);
-
-  const mafiaTeammateIds = new Set(myRole.teammates.map((t) => t.user_id));
-
-  const getDisabledReason = (targetId: string): string | null => {
-    if (!actionKind) return 'No night action';
-    if (actionKind === 'kill') {
-      if (targetId === currentUserId || mafiaTeammateIds.has(targetId)) {
-        return 'Syndicate ally';
-      }
-    }
-    if (actionKind === 'investigate' && targetId === currentUserId) {
-      return 'Cannot investigate self';
-    }
-    if (actionKind === 'protect' && myRole.doctor_constraints) {
-      if (targetId === currentUserId && myRole.doctor_constraints.self_protect_used) {
-        return 'Self-protect used';
-      }
-      if (myRole.doctor_constraints.last_protected_id === targetId) {
-        return 'Protected last night';
-      }
-    }
-    return null;
-  };
-
-  const actionTitle =
-    actionKind === 'kill'
-      ? 'Select Tonight’s Target'
-      : actionKind === 'investigate'
-      ? 'Choose a Suspect to Investigate'
-      : actionKind === 'protect'
-      ? 'Choose Someone to Protect'
-      : 'Keep Watch Through the Night';
-
-  const ActionIcon =
-    actionKind === 'kill'
-      ? Skull
-      : actionKind === 'investigate'
-      ? Search
-      : actionKind === 'protect'
-      ? Shield
-      : Eye;
-
-  const confirmAction = async () => {
-    if (!actionKind || !selectedTarget || submitting) return;
-    setSubmitting(true);
-    try {
-      await onSubmitNightAction(actionKind, selectedTarget);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const alivePlayers = game.players.filter((p) => p.is_alive);
-
-  return (
-    <div
-      className="min-h-screen px-4 sm:px-8 py-6 sm:py-8 animate-fade-slide"
-      style={{
-        background:
-          'radial-gradient(ellipse at top right, rgba(44, 62, 112, 0.28), transparent 55%), #090B12',
-      }}
-    >
-      <div className="max-w-6xl mx-auto space-y-6">
-        {/* Top Night HUD Bar */}
-        <header className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-white/10">
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-xl bg-[#13192A] border border-[#60A5FA]/35 flex items-center justify-center text-[#93C5FD]">
-              <Moon className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-xs text-[#93C5FD] tabular-nums">
-                Night {game.day_number} · Your Role: {ROLE_META[myRole.role].name}
-              </p>
-              <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#F2F2F2]">
-                {actionTitle}
-              </h1>
-            </div>
-          </div>
-
-          <TimerRing
-            remainingSeconds={remainingSeconds}
-            totalSeconds={totalPhaseSeconds}
-            label="Dawn in"
-          />
-        </header>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Primary Action Area */}
-          <section className="lg:col-span-7 bg-[#141620] border border-[#252A3D] rounded-2xl p-6 space-y-5">
-            {!isAlive ? (
-              <div className="py-10 text-center space-y-3">
-                <Skull className="w-10 h-10 text-[#6B6B75] mx-auto" />
-                <h2 className="font-display text-xl text-[#F2F2F2]">
-                  You Have Fallen
-                </h2>
-                <p className="text-sm text-[#A0A0AB] max-w-md mx-auto">
-                  The living move in silence tonight. You may observe the match and speak with
-                  other fallen players in the Afterlife channel.
-                </p>
-              </div>
-            ) : actionKind ? (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm text-[#A0A0AB]">{ROLE_META[myRole.role].nightRule}</p>
-                  {snapshot.my_night_target_id && (
-                    <span className="text-xs text-[#3FB950] font-semibold inline-flex items-center gap-1 shrink-0">
-                      <CheckCircle2 className="w-4 h-4" />
-                      Action Locked
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {alivePlayers.map((p) => {
-                    const reason = getDisabledReason(p.user_id);
-                    const isSelected = selectedTarget === p.user_id;
-                    const mafiaVoters =
-                      myRole.team === 'mafia'
-                        ? Object.entries(snapshot.mafia_night_targets)
-                            .filter(([, targetId]) => targetId === p.user_id)
-                            .map(
-                              ([actorId]) =>
-                                game.players.find((gp) => gp.user_id === actorId)?.username ??
-                                'Ally'
-                            )
-                        : [];
-
-                    return (
-                      <button
-                        key={p.user_id}
-                        type="button"
-                        disabled={Boolean(reason)}
-                        aria-label={`Select ${p.username}`}
-                        onClick={() => setSelectedTarget(p.user_id)}
-                        className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                          isSelected
-                            ? 'bg-[#28131A] border-[#E0243F] shadow-[0_0_20px_rgba(224,36,63,0.2)]'
-                            : 'bg-[#1A1D2B] border-[#2A2F42] hover:border-[#D4AF37]/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <PlayerAvatar
-                            avatarId={p.avatar_id}
-                            username={p.username}
-                            size="sm"
-                            isAlive={p.is_alive}
-                          />
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold text-[#F2F2F2] truncate">
-                              {p.username}
-                              {p.user_id === currentUserId ? ' (You)' : ''}
-                            </p>
-                            <p className="text-xs text-[#A0A0AB]">
-                              {reason
-                                ? reason
-                                : mafiaVoters.length > 0
-                                ? `Marked by ${mafiaVoters.join(', ')}`
-                                : `Seat ${p.seat}`}
-                            </p>
-                          </div>
-                        </div>
-                        {isSelected && <ActionIcon className="w-4 h-4 text-[#E0243F] shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <ActionButton
-                  fullWidth
-                  disabled={!selectedTarget || submitting}
-                  onClick={confirmAction}
-                >
-                  <ActionIcon className="w-4 h-4" />
-                  {submitting
-                    ? 'Submitting…'
-                    : snapshot.my_night_target_id
-                    ? 'Update Night Choice'
-                    : actionKind === 'kill'
-                    ? 'Confirm Target'
-                    : actionKind === 'investigate'
-                    ? 'Confirm Investigation'
-                    : 'Confirm Protection'}
-                </ActionButton>
-              </>
-            ) : (
-              /* Calm waiting UI for Civilians so timing never reveals roles (§5.3) */
-              <div className="py-6 space-y-5">
-                <div className="space-y-2">
-                  <h2 className="font-display text-xl text-[#F2F2F2]">
-                    The Streets Are Quiet
-                  </h2>
-                  <p className="text-sm text-[#A0A0AB] leading-relaxed">
-                    As a Civilian, you have no night ability. Stay attentive—review the roster
-                    and prepare your questions for sunrise.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  {alivePlayers.map((p) => (
-                    <button
-                      key={p.user_id}
-                      type="button"
-                      onClick={() => setWatchCount((c) => c + 1)}
-                      className="flex items-center gap-2.5 p-3 rounded-xl bg-[#1A1D2B] border border-[#262B3D] hover:border-[#D4AF37]/40 text-left cursor-pointer"
-                    >
-                      <PlayerAvatar avatarId={p.avatar_id} username={p.username} size="xs" />
-                      <span className="text-xs font-medium text-[#F2F2F2] truncate">
-                        {p.username}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                <p className="text-xs text-[#6B6B75]">
-                  {watchCount > 0
-                    ? 'Noted silently in your personal watch log.'
-                    : 'Tap any portrait to keep your screen active while others act.'}
-                </p>
-              </div>
-            )}
-          </section>
-
-          {/* Right Column: Mafia Private Chat OR Detective Notebook OR Night Status */}
-          <aside className="lg:col-span-5 space-y-4">
-            {myRole.team === 'mafia' && isAlive && (
-              <ChatPanel
-                messages={snapshot.messages}
-                activeChannel="mafia"
-                availableChannels={['mafia']}
-                canSend
-                placeholder="Whisper to fellow Mafia…"
-                onSelectChannel={setChatChannel}
-                onSendMessage={(body) => onSendMessage('mafia', body)}
-              />
-            )}
-
-            {!isAlive && (
-              <ChatPanel
-                messages={snapshot.messages}
-                activeChannel={chatChannel === 'dead' ? 'dead' : 'dead'}
-                availableChannels={['dead']}
-                canSend
-                placeholder="Speak in the Afterlife channel…"
-                onSelectChannel={setChatChannel}
-                onSendMessage={(body) => onSendMessage('dead', body)}
-              />
-            )}
-
-            {myRole.role === 'detective' && (
-              <div className="bg-[#141620] border border-[#252A3D] rounded-2xl p-5 space-y-3">
-                <h2 className="font-display text-lg font-bold text-[#F2F2F2]">
-                  Private Investigation Dossier
-                </h2>
-                {snapshot.private_results.length === 0 ? (
-                  <p className="text-xs text-[#A0A0AB]">
-                    Your investigation results appear here each morning and stay strictly private.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-[#23283A]">
-                    {snapshot.private_results.map((r) => {
-                      const subject = game.players.find(
-                        (p) => p.user_id === r.payload.target_user_id
-                      );
-                      const isMafia = r.payload.result === 'mafia';
-                      return (
-                        <div
-                          key={r.id}
-                          className="py-2.5 flex items-center justify-between gap-2 text-sm"
-                        >
-                          <span className="text-[#F2F2F2]">
-                            Night {r.day} · {subject?.username ?? 'Suspect'}
-                          </span>
-                          <span
-                            className={`font-semibold text-xs ${
-                              isMafia ? 'text-[#F85149]' : 'text-[#3FB950]'
-                            }`}
-                          >
-                            {isMafia ? 'Mafia' : 'Not Mafia'}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="bg-[#141620] border border-[#252A3D] rounded-2xl p-5 space-y-2">
-              <h3 className="font-display text-sm font-bold text-[#F1D98C]">
-                Night Progress
-              </h3>
-              <p className="text-xs text-[#A0A0AB] leading-relaxed">
-                Night ends automatically when the timer expires or all night operatives finalize
-                their decisions.
-              </p>
-            </div>
-          </aside>
-        </div>
-      </div>
-    </div>
-  );
-};
+export const NightScreen: React.FC<NightScreenProps> = (props) => (
+  <CinematicNightPhaseScreen {...props} />
+);
 
 /* ============================================================================
  * SCREEN 9 — MORNING & DISCUSSION
@@ -413,6 +94,7 @@ export const MorningAndDiscussionScreen: React.FC<MorningDiscussionProps> = ({
   const me = game.players.find((p) => p.user_id === currentUserId);
   const isAlive = Boolean(me?.is_alive);
   const isMorning = game.phase === 'morning';
+  const { isUserSpeaking } = useVoice();
 
   const availableChannels: ChatChannel[] = isAlive ? ['day'] : ['day', 'dead'];
   const [channel, setChannel] = useState<ChatChannel>(isAlive ? 'day' : 'dead');
@@ -434,7 +116,7 @@ export const MorningAndDiscussionScreen: React.FC<MorningDiscussionProps> = ({
 
   return (
     <div
-      className="min-h-screen px-4 sm:px-8 py-6 sm:py-8 animate-fade-slide"
+      className="min-h-screen px-4 sm:px-8 pt-6 sm:pt-8 pb-24 animate-fade-slide"
       style={{
         background:
           'radial-gradient(ellipse at top left, rgba(212, 175, 55, 0.16), transparent 52%), #12100E',
@@ -572,21 +254,25 @@ export const MorningAndDiscussionScreen: React.FC<MorningDiscussionProps> = ({
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <PlayerAvatar
-                      avatarId={p.avatar_id}
-                      username={p.username}
-                      size="xs"
-                      isAlive={p.is_alive}
-                      isConnected={p.is_connected}
-                      showPresenceDot
-                    />
+                    <div className={isUserSpeaking(p.user_id) ? 'rounded-full ring-2 ring-[#D4AF37]' : ''}>
+                      <PlayerAvatar
+                        avatarId={p.avatar_id}
+                        username={p.username}
+                        size="xs"
+                        isAlive={p.is_alive}
+                        isConnected={p.is_connected}
+                        showPresenceDot
+                      />
+                    </div>
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-[#F2F2F2] truncate">
                         {p.username}
                         {p.user_id === currentUserId ? ' (You)' : ''}
                       </p>
                       <p className="text-xs text-[#A0A0AB]">
-                        {p.is_alive
+                        {isUserSpeaking(p.user_id)
+                          ? 'Speaking'
+                          : p.is_alive
                           ? p.afk_count >= 2
                             ? 'AFK Warning'
                             : 'Alive'

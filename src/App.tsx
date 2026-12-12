@@ -43,6 +43,9 @@ import {
 import { AudioControl } from './components/AudioControl';
 import { useFirebaseAuth } from './components/FirebaseProvider';
 import { MafiaEmblem } from './components/DesignSystem';
+import { VoiceProvider } from './voice/VoiceProvider';
+import { VoiceFloatingControl } from './voice/VoiceFloatingControl';
+import { VoiceDrawer } from './voice/VoiceDrawer';
 import { OnboardingScreen, SplashScreen } from './screens/SplashAndOnboarding';
 import {
   CreateRoomScreen,
@@ -126,6 +129,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<ClientGameSnapshot | null>(null);
   const [reactions, setReactions] = useState<ReactionBroadcast[]>([]);
   const [wsConnected, setWsConnected] = useState(true);
+  const [voiceSyncNonce, setVoiceSyncNonce] = useState(0);
   const [toast, setToast] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
 
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(loadAudioSettings);
@@ -339,6 +343,10 @@ export default function App() {
             .then((res) => mounted && applySnapshot(res.snapshot))
             .catch(() => {});
         }
+      },
+      onVoiceSync: () => {
+        if (!mounted) return;
+        setVoiceSyncNonce((n) => n + 1);
       },
     });
     const connectTimer = window.setTimeout(() => {
@@ -598,18 +606,32 @@ export default function App() {
     );
   }
 
-  // 3. Full-screen In-Game Phase Routes (driven strictly by games.phase — no back button)
-  if (activeRoom && activeGame && snapshot) {
-    const common = {
-      snapshot,
-      currentUserId: userId,
-      remainingSeconds,
-      totalPhaseSeconds,
-    };
+  // 3 & 4. Active Room & In-Game Phase Routes wrapped in ONE continuous VoiceProvider
+  // so Lobby -> Role Reveal -> Night -> Day -> Game Over -> Play Again never remounts voice state.
+  if (activeRoom && snapshot) {
+    const common = activeGame
+      ? {
+          snapshot,
+          currentUserId: userId,
+          remainingSeconds,
+          totalPhaseSeconds,
+        }
+      : null;
 
     return (
-      <div className="min-h-screen bg-[#0E0E11] relative">
-        {persistentAudioControl}
+      <VoiceProvider
+        snapshot={snapshot}
+        currentUserId={userId}
+        isFirebaseAuthenticated={Boolean(firebaseUser)}
+        wsConnected={wsConnected}
+        voiceSyncNonce={voiceSyncNonce}
+      >
+        <div className="min-h-screen bg-[#0E0E11] relative">
+          {persistentAudioControl}
+          <VoiceFloatingControl phase={currentPhase} />
+          <VoiceDrawer />
+          {activeGame && common ? (
+            <>
         {!wsConnected && (
           <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#2A151B] border border-[#E0243F] text-xs text-[#F2F2F2] flex items-center gap-2 shadow-lg">
             <WifiOff className="w-4 h-4 text-[#E0243F]" />
@@ -665,8 +687,11 @@ export default function App() {
                   targetId
                 );
                 applySnapshot(res.snapshot);
+                return { ok: true };
               } catch (err) {
-                showToast(err instanceof Error ? err.message : 'Action rejected.', 'error');
+                const msg = err instanceof Error ? err.message : 'Action rejected.';
+                showToast(msg, 'error');
+                return { ok: false, error: msg };
               }
             }}
             onSendMessage={async (channel: ChatChannel, body: string) => {
@@ -741,15 +766,9 @@ export default function App() {
             onLeaveRoom={handleLeaveRoom}
           />
         )}
-      </div>
-    );
-  }
-
-  // 4. Lobby Screen (in room, waiting to start)
-  if (activeRoom && snapshot) {
-    return (
-      <div className="min-h-screen bg-[#0E0E11] relative">
-        {persistentAudioControl}
+            </>
+          ) : (
+            <>
         {toast && (
           <div
             role="status"
@@ -816,10 +835,13 @@ export default function App() {
               showToast(err instanceof Error ? err.message : 'Cannot start game yet.', 'error');
             }
           }}
-          onLeaveRoom={handleLeaveRoom}
-          onNotify={(msg) => showToast(msg, 'info')}
-        />
-      </div>
+              onLeaveRoom={handleLeaveRoom}
+              onNotify={(msg) => showToast(msg, 'info')}
+            />
+            </>
+          )}
+        </div>
+      </VoiceProvider>
     );
   }
 

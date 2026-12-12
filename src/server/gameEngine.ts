@@ -26,6 +26,12 @@ import {
   type VoteTallyEntry,
   type VoteTallyPayload,
 } from '../shared/types.ts';
+import {
+  computeActiveVoiceScopeKeys,
+  getDayLivingScopeKey,
+  getLobbyScopeKey,
+  getNightMafiaScopeKey,
+} from './voiceAccess.ts';
 
 function randomId(): string {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.randomUUID) {
@@ -173,9 +179,32 @@ export interface PersistedState {
   history: GameHistoryEntry[];
 }
 
+export type VoiceLifecycleEvent =
+  | {
+      type: 'member_removed';
+      roomId: string;
+      userId: string;
+      activeScopeKeys: string[];
+      roomClosed: boolean;
+    }
+  | {
+      type: 'player_eliminated';
+      roomId: string;
+      gameId: string;
+      userId: string;
+      scopeKeysToEvict: string[];
+    }
+  | {
+      type: 'phase_changed';
+      roomId: string;
+      closedScopeKeys: string[];
+      nextPhase: GamePhase;
+    };
+
 export interface EngineCallbacks {
   onRoomUpdated?: (roomId: string) => void;
   onPersist?: (state: PersistedState) => void;
+  onVoiceLifecycleEvent?: (event: VoiceLifecycleEvent) => void;
 }
 
 export class MafiaGameEngine {
@@ -235,6 +264,10 @@ export class MafiaGameEngine {
 
   private notifyRoom(roomId: string): void {
     this.callbacks.onRoomUpdated?.(roomId);
+  }
+
+  private emitVoiceLifecycle(event: VoiceLifecycleEvent): void {
+    this.callbacks.onVoiceLifecycleEvent?.(event);
   }
 
   // Rate limit: max 10 RPC calls / 10 s per user (§5.7)
@@ -460,6 +493,7 @@ export class MafiaGameEngine {
       settings,
       created_at: new Date(this.nowFn()).toISOString(),
       active_game_id: null,
+      voice_epoch: 0,
     };
 
     const now = this.nowFn();
@@ -541,6 +575,9 @@ export class MafiaGameEngine {
     const idx = members.findIndex((m) => m.user_id === userId);
     if (idx === -1) return;
 
+    const activeGame = room.active_game_id ? this.games.get(room.active_game_id) ?? null : null;
+    const activeScopeKeys = computeActiveVoiceScopeKeys(room, activeGame);
+
     members.splice(idx, 1);
 
     // If only bots or nobody remains, clean up room
@@ -551,8 +588,23 @@ export class MafiaGameEngine {
         this.games.delete(room.active_game_id);
       }
       this.rooms.delete(roomId);
+      this.emitVoiceLifecycle({
+        type: 'member_removed',
+        roomId,
+        userId,
+        activeScopeKeys,
+        roomClosed: true,
+      });
       return;
     }
+
+    this.emitVoiceLifecycle({
+      type: 'member_removed',
+      roomId,
+      userId,
+      activeScopeKeys,
+      roomClosed: false,
+    });
 
     // Host migration (§5.6)
     if (room.host_user_id === userId) {
@@ -609,7 +661,15 @@ export class MafiaGameEngine {
     const members = this.roomMembers.get(roomId) ?? [];
     const idx = members.findIndex((m) => m.user_id === targetUserId);
     if (idx === -1) throw new MafiaError('INVALID_TARGET');
+    const activeScopeKeys = computeActiveVoiceScopeKeys(room, null);
     members.splice(idx, 1);
+    this.emitVoiceLifecycle({
+      type: 'member_removed',
+      roomId,
+      userId: targetUserId,
+      activeScopeKeys,
+      roomClosed: false,
+    });
     this.notifyRoom(roomId);
   }
 
@@ -735,9 +795,16 @@ export class MafiaGameEngine {
       correct_vote_credits: {},
     };
 
+    const previousLobbyScope = getLobbyScopeKey(room);
     room.status = 'playing';
     room.active_game_id = game.id;
     this.games.set(game.id, game);
+    this.emitVoiceLifecycle({
+      type: 'phase_changed',
+      roomId: room.id,
+      closedScopeKeys: [previousLobbyScope],
+      nextPhase: 'role_reveal',
+    });
     this.notifyRoom(room.id);
     return game;
   }
@@ -749,17 +816,23 @@ export class MafiaGameEngine {
     if (!members.some((m) => m.user_id === userId)) {
       throw new MafiaError('NOT_IN_ROOM');
     }
-    if (room.active_game_id) {
-      const game = this.games.get(room.active_game_id);
-      if (game && game.phase !== 'game_over') {
-        throw new MafiaError('WRONG_PHASE', 'Cannot return to lobby mid-game.');
-      }
+    const previousGame = room.active_game_id ? this.games.get(room.active_game_id) ?? null : null;
+    if (previousGame && previousGame.phase !== 'game_over') {
+      throw new MafiaError('WRONG_PHASE', 'Cannot return to lobby mid-game.');
     }
+    const previousScopes = computeActiveVoiceScopeKeys(room, previousGame);
     room.status = 'lobby';
     room.active_game_id = null;
+    room.voice_epoch = (room.voice_epoch ?? 0) + 1;
     for (const m of members) {
       m.is_ready = m.user_id === room.host_user_id || m.is_bot;
     }
+    this.emitVoiceLifecycle({
+      type: 'phase_changed',
+      roomId: room.id,
+      closedScopeKeys: previousScopes,
+      nextPhase: 'lobby',
+    });
     this.notifyRoom(room.id);
     return room;
   }
@@ -782,6 +855,14 @@ export class MafiaGameEngine {
 
     const actorSecret = game.roles[actorId];
     if (!actorSecret) throw new MafiaError('NOT_IN_ROOM');
+
+    const key = `${game.day_number}:${actorId}`;
+    if (game.night_actions[key]) {
+      throw new MafiaError(
+        'ALREADY_SUBMITTED',
+        'Your night action is already locked in for tonight.'
+      );
+    }
 
     const target = game.players.find((p) => p.user_id === targetId);
     if (!target || !target.is_alive) {
@@ -825,7 +906,6 @@ export class MafiaGameEngine {
       throw new MafiaError('INVALID_TARGET', 'Unknown night action.');
     }
 
-    const key = `${game.day_number}:${actorId}`;
     game.night_actions[key] = {
       day: game.day_number,
       actor_id: actorId,
@@ -1157,6 +1237,7 @@ export class MafiaGameEngine {
     const room = this.rooms.get(game.room_id);
     const durations = room?.settings.durations ?? TIMER_PRESETS.normal;
     const now = this.nowFn();
+    const prevScopes = room ? computeActiveVoiceScopeKeys(room, game) : [];
     game.phase = nextPhase;
 
     if (nextPhase === 'night') {
@@ -1176,6 +1257,17 @@ export class MafiaGameEngine {
     } else if (nextPhase === 'role_reveal') {
       game.role_reveal_ready_user_ids = [];
       game.phase_ends_at = now + durations.role_reveal * 1000;
+    }
+
+    if (room) {
+      const nextScopes = new Set(computeActiveVoiceScopeKeys(room, game));
+      const closedScopeKeys = prevScopes.filter((scope) => !nextScopes.has(scope));
+      this.emitVoiceLifecycle({
+        type: 'phase_changed',
+        roomId: game.room_id,
+        closedScopeKeys,
+        nextPhase,
+      });
     }
 
     this.notifyRoom(game.room_id);
@@ -1260,6 +1352,17 @@ export class MafiaGameEngine {
             game.kill_credits[kv.actor_id] = (game.kill_credits[kv.actor_id] ?? 0) + 1;
           }
         }
+
+        this.emitVoiceLifecycle({
+          type: 'player_eliminated',
+          roomId: game.room_id,
+          gameId: game.id,
+          userId: victim.user_id,
+          scopeKeysToEvict: [
+            getNightMafiaScopeKey(game.id, day),
+            getDayLivingScopeKey(game.id, day),
+          ],
+        });
       }
     }
 
@@ -1362,6 +1465,14 @@ export class MafiaGameEngine {
             }
           }
         }
+
+        this.emitVoiceLifecycle({
+          type: 'player_eliminated',
+          roomId: game.room_id,
+          gameId: game.id,
+          userId: victim.user_id,
+          scopeKeysToEvict: [getDayLivingScopeKey(game.id, game.day_number)],
+        });
       }
     }
 
@@ -1393,6 +1504,16 @@ export class MafiaGameEngine {
         revealed_role: player.revealed_role,
         reason: 'afk_forfeit',
       });
+      this.emitVoiceLifecycle({
+        type: 'player_eliminated',
+        roomId: game.room_id,
+        gameId: game.id,
+        userId: player.user_id,
+        scopeKeysToEvict: [
+          getDayLivingScopeKey(game.id, game.day_number),
+          getNightMafiaScopeKey(game.id, game.day_number),
+        ],
+      });
     }
   }
 
@@ -1413,6 +1534,8 @@ export class MafiaGameEngine {
 
   private finishGame(game: InternalGame, winner: Team): void {
     const now = this.nowFn();
+    const room = this.rooms.get(game.room_id);
+    const prevScopes = room ? computeActiveVoiceScopeKeys(room, game) : [];
     game.status = 'finished';
     game.phase = 'game_over';
     game.winner = winner;
@@ -1460,9 +1583,16 @@ export class MafiaGameEngine {
       roles: allRoles,
     });
 
-    const room = this.rooms.get(game.room_id);
     if (room) {
       room.status = 'finished';
+      const nextScopes = new Set(computeActiveVoiceScopeKeys(room, game));
+      const closedScopeKeys = prevScopes.filter((scope) => !nextScopes.has(scope));
+      this.emitVoiceLifecycle({
+        type: 'phase_changed',
+        roomId: game.room_id,
+        closedScopeKeys,
+        nextPhase: 'game_over',
+      });
     }
 
     this.persist();

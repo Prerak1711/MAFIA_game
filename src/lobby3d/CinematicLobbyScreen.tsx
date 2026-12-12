@@ -23,6 +23,7 @@ import type { Room, RoomMember, RoomSettings, TimerPreset } from '../shared/type
 import { PlayerAvatar } from '../components/Avatars';
 import { ActionButton } from '../components/DesignSystem';
 import { audioEngine } from '../services/audio';
+import { useVoice } from '../voice/VoiceProvider';
 import { detectWebGLSupport } from './proceduralTextures';
 import { LobbyScene3D } from './LobbyScene3D';
 
@@ -72,6 +73,7 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
 }) => {
   const webgl = useMemo(() => detectWebGLSupport(), []);
   const reducedMotion = usePrefersReducedMotion();
+  const { isUserSpeaking } = useVoice();
 
   const [use2DFallback, setUse2DFallback] = useState(!webgl.supported);
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -256,26 +258,33 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
               {members.map((m) => {
                 const memberIsHost = m.user_id === room.host_user_id;
                 const isMe = m.user_id === currentUserId;
+                const speaking = isUserSpeaking(m.user_id);
                 return (
                   <div
                     key={m.user_id}
-                    className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#15151C] border border-[#2C2C38]"
+                    className={`flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#15151C] border transition-colors ${
+                      speaking ? 'border-[#D4AF37] shadow-[0_0_16px_rgba(212,175,55,0.25)]' : 'border-[#2C2C38]'
+                    }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <PlayerAvatar
-                        avatarId={m.avatar_id}
-                        username={m.username}
-                        size="sm"
-                        isHost={memberIsHost}
-                        isConnected={m.is_connected}
-                      />
+                      <div className={speaking ? 'rounded-full ring-2 ring-[#D4AF37]' : ''}>
+                        <PlayerAvatar
+                          avatarId={m.avatar_id}
+                          username={m.username}
+                          size="sm"
+                          isHost={memberIsHost}
+                          isConnected={m.is_connected}
+                        />
+                      </div>
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-[#F2F2F2] truncate">
                           {m.username}
                           {isMe ? ' (You)' : ''}
                         </p>
                         <p className="text-xs text-[#A0A0AB]">
-                          {memberIsHost
+                          {speaking
+                            ? 'Speaking'
+                            : memberIsHost
                             ? 'Host · Ready'
                             : m.is_bot
                             ? 'Bot · Ready'
@@ -518,10 +527,13 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
                 {members.map((m) => {
                   const memberIsHost = m.user_id === room.host_user_id;
                   const isMe = m.user_id === currentUserId;
+                  const speaking = isUserSpeaking(m.user_id);
                   return (
                     <div
                       key={m.user_id}
-                      className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#1D1D26] border border-[#2C2C38]"
+                      className={`flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#1D1D26] border transition-colors ${
+                        speaking ? 'border-[#D4AF37]' : 'border-[#2C2C38]'
+                      }`}
                     >
                       <button
                         type="button"
@@ -531,13 +543,15 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
                         }}
                         className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer flex-1"
                       >
-                        <PlayerAvatar
-                          avatarId={m.avatar_id}
-                          username={m.username}
-                          size="sm"
-                          isHost={memberIsHost}
-                          isConnected={m.is_connected}
-                        />
+                        <div className={speaking ? 'rounded-full ring-2 ring-[#D4AF37]' : ''}>
+                          <PlayerAvatar
+                            avatarId={m.avatar_id}
+                            username={m.username}
+                            size="sm"
+                            isHost={memberIsHost}
+                            isConnected={m.is_connected}
+                          />
+                        </div>
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-[#F2F2F2] truncate">
                             {m.username}

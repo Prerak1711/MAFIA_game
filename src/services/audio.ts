@@ -95,6 +95,11 @@ export type SoundEffectKind =
   | 'reveal_doctor'
   | 'reveal_civilian'
   | 'reveal_generic'
+  | 'night_select'
+  | 'night_lock_kill'
+  | 'night_lock_investigate'
+  | 'night_lock_protect'
+  | 'night_whisper'
   | 'victory'
   | 'defeat'
   | 'error';
@@ -454,6 +459,7 @@ export class NoirAudioEngine {
   private activeSession: ActiveTrackSession | null = null;
   private unlocked = false;
   private unlockListenersArmed = false;
+  private voiceDuckMultiplier = 1.0;
 
   // Optional external audio asset map (falls back gracefully to procedural Web Audio if missing)
   private externalTrackUrls: Partial<Record<MusicTrackId, string>> = {};
@@ -517,17 +523,15 @@ export class NoirAudioEngine {
     return this.desiredTrack;
   }
 
-  configure(next: AudioSettings): void {
-    const normalized: AudioSettings = {
-      soundEnabled: Boolean(next.soundEnabled),
-      musicEnabled: Boolean(next.musicEnabled),
-      musicVolume: clampVolume(next.musicVolume ?? DEFAULT_AUDIO_SETTINGS.musicVolume),
-      hapticsEnabled: Boolean(next.hapticsEnabled),
-    };
-    this.settings = normalized;
+  private getEffectiveMusicVolume(): number {
+    if (!this.settings.musicEnabled) return 0;
+    return clampVolume(this.settings.musicVolume * this.voiceDuckMultiplier);
+  }
 
+  private applyMasterMusicGain(rampSec = 0.14): void {
+    const effective = this.getEffectiveMusicVolume();
     if (this.masterMusicGain && this.ctx) {
-      const targetGain = normalized.musicEnabled ? normalized.musicVolume : 0.0001;
+      const targetGain = effective > 0 ? effective : 0.0001;
       try {
         const now = this.ctx.currentTime;
         this.masterMusicGain.gain.cancelScheduledValues?.(now);
@@ -537,7 +541,7 @@ export class NoirAudioEngine {
         );
         this.masterMusicGain.gain.linearRampToValueAtTime(
           Math.max(0.0001, targetGain),
-          now + 0.12
+          now + rampSec
         );
       } catch {
         // Ignore on minimal mock contexts
@@ -545,10 +549,35 @@ export class NoirAudioEngine {
     }
 
     if (this.activeSession?.setVolume) {
-      this.activeSession.setVolume(
-        normalized.musicEnabled ? normalized.musicVolume : 0
-      );
+      this.activeSession.setVolume(effective);
     }
+  }
+
+  /**
+   * Gently ducks background music while voice participants are speaking
+   * without mutating the user's saved musicVolume setting.
+   */
+  setVoiceDucking(active: boolean): void {
+    const nextMultiplier = active ? 0.32 : 1.0;
+    if (Math.abs(this.voiceDuckMultiplier - nextMultiplier) < 0.001) return;
+    this.voiceDuckMultiplier = nextMultiplier;
+    this.applyMasterMusicGain(active ? 0.18 : 0.45);
+  }
+
+  getVoiceDuckMultiplier(): number {
+    return this.voiceDuckMultiplier;
+  }
+
+  configure(next: AudioSettings): void {
+    const normalized: AudioSettings = {
+      soundEnabled: Boolean(next.soundEnabled),
+      musicEnabled: Boolean(next.musicEnabled),
+      musicVolume: clampVolume(next.musicVolume ?? DEFAULT_AUDIO_SETTINGS.musicVolume),
+      hapticsEnabled: Boolean(next.hapticsEnabled),
+    };
+    this.settings = normalized;
+
+    this.applyMasterMusicGain(0.12);
 
     if (!normalized.musicEnabled || normalized.musicVolume <= 0) {
       this.stopMusic(0.35);
@@ -627,9 +656,7 @@ export class NoirAudioEngine {
   private ensureMasterMusicGain(ctx: AudioContext): GainNode {
     if (this.masterMusicGain) return this.masterMusicGain;
     const master = ctx.createGain();
-    const initial = this.settings.musicEnabled
-      ? Math.max(0.0001, this.settings.musicVolume)
-      : 0.0001;
+    const initial = Math.max(0.0001, this.getEffectiveMusicVolume());
     master.gain.setValueAtTime(initial, ctx.currentTime);
     master.connect(ctx.destination);
     this.masterMusicGain = master;
@@ -753,7 +780,7 @@ export class NoirAudioEngine {
           audioEl.pause();
           return;
         }
-        const target = this.settings.musicEnabled ? this.settings.musicVolume : 0;
+        const target = this.getEffectiveMusicVolume();
         rampVolume(target, 0.85);
       })
       .catch(() => {
@@ -1338,6 +1365,36 @@ export class NoirAudioEngine {
         this.haptic(14);
         tone(246.94, 246.94, 0.6, 'sine', 0.055, 0, 0.04);
         tone(369.99, 369.99, 0.68, 'triangle', 0.045, 0.12, 0.04);
+        break;
+      case 'night_select':
+        this.haptic(8);
+        tone(240, 196, 0.08, 'triangle', 0.032, 0, 0.006);
+        break;
+      case 'night_lock_kill':
+        this.haptic(24);
+        drumStrike({
+          delay: 0,
+          startFreq: 108,
+          endFreq: 40,
+          duration: 0.45,
+          volume: 0.11,
+          noiseFreq: 680,
+          noiseVol: 0.045,
+        });
+        tone(146.83, 138.59, 0.42, 'sawtooth', 0.028, 0.03, 0.03);
+        break;
+      case 'night_lock_investigate':
+        this.haptic(14);
+        tone(329.63, 329.63, 0.28, 'sine', 0.045, 0, 0.01);
+        tone(493.88, 523.25, 0.34, 'triangle', 0.038, 0.07, 0.015);
+        break;
+      case 'night_lock_protect':
+        this.haptic(14);
+        tone(293.66, 293.66, 0.38, 'sine', 0.045, 0, 0.04);
+        tone(440, 440, 0.42, 'sine', 0.036, 0.08, 0.04);
+        break;
+      case 'night_whisper':
+        tone(520, 440, 0.09, 'sine', 0.026, 0, 0.008);
         break;
       case 'victory':
         tone(293.66, 293.66, 0.35, 'triangle', 0.07, 0);

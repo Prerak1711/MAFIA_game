@@ -396,3 +396,67 @@ test('Role reveal uses 15s timer, advances early once all connected humans ackno
   );
 });
 
+test('Night action hard-lock rejects duplicate submissions per night, unlocks next night, and isolates night targets', () => {
+  const engine = new MafiaGameEngine({}, { now: () => 70_000 });
+  const { room, userIds } = setupLobby(engine, 6);
+  const game = engine.startGame(room.id, userIds[0]);
+
+  assignDeterministicRoles(game, {
+    'u-1': 'godfather',
+    'u-2': 'mafia',
+    'u-3': 'detective',
+    'u-4': 'doctor',
+    'u-5': 'civilian',
+    'u-6': 'civilian',
+  });
+
+  engine.advancePhase(game.id, { force: true }); // -> night 1
+  assert.equal(game.phase, 'night');
+  assert.equal(game.day_number, 1);
+
+  // Godfather locks target u-5
+  engine.submitNightAction(game.id, 'u-1', 'kill', 'u-5');
+  assert.equal(engine.getClientSnapshot(room.id, 'u-1').my_night_target_id, 'u-5');
+
+  // Second submission by Godfather on Night 1 MUST be rejected with ALREADY_SUBMITTED
+  assert.throws(
+    () => engine.submitNightAction(game.id, 'u-1', 'kill', 'u-6'),
+    (e: unknown) => e instanceof MafiaError && e.code === 'ALREADY_SUBMITTED'
+  );
+  // Original locked target remains intact
+  assert.equal(engine.getClientSnapshot(room.id, 'u-1').my_night_target_id, 'u-5');
+
+  // Mafia ally sees Godfather's target consensus; Detective & Doctor see empty mafia_night_targets
+  assert.deepEqual(engine.getClientSnapshot(room.id, 'u-2').mafia_night_targets, { 'u-1': 'u-5' });
+  assert.deepEqual(engine.getClientSnapshot(room.id, 'u-3').mafia_night_targets, {});
+  assert.deepEqual(engine.getClientSnapshot(room.id, 'u-4').mafia_night_targets, {});
+
+  // Complete Night 1 (Doctor saves u-5 so everyone lives into Night 2)
+  engine.submitNightAction(game.id, 'u-2', 'kill', 'u-5');
+  engine.submitNightAction(game.id, 'u-3', 'investigate', 'u-2');
+  engine.submitNightAction(game.id, 'u-4', 'protect', 'u-5');
+  assert.equal(game.phase, 'morning');
+
+  // Advance to Night 2
+  engine.advancePhase(game.id, { force: true }); // discussion
+  engine.advancePhase(game.id, { force: true }); // voting
+  for (const id of userIds) engine.castVote(game.id, id, null); // skip
+  engine.advancePhase(game.id, { force: true }); // night 2
+  assert.equal(game.phase, 'night');
+  assert.equal(game.day_number, 2);
+
+  // Godfather can cleanly submit a new locked target on Night 2
+  assert.equal(engine.getClientSnapshot(room.id, 'u-1').my_night_target_id, null);
+  engine.submitNightAction(game.id, 'u-1', 'kill', 'u-6');
+  assert.equal(engine.getClientSnapshot(room.id, 'u-1').my_night_target_id, 'u-6');
+
+  // Detective sees Night 1 private dossier during Night 2; other roles still see empty private_results
+  const detNight2 = engine.getClientSnapshot(room.id, 'u-3');
+  assert.equal(detNight2.private_results.length, 1);
+  assert.equal(detNight2.private_results[0].payload.target_user_id, 'u-2');
+  assert.equal(detNight2.private_results[0].payload.result, 'mafia');
+  assert.equal(engine.getClientSnapshot(room.id, 'u-1').private_results.length, 0);
+  assert.equal(engine.getClientSnapshot(room.id, 'u-4').private_results.length, 0);
+});
+
+

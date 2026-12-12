@@ -12,6 +12,8 @@ import {
   type Profile,
   type ReactionBroadcast,
   type TimerPreset,
+  type VoiceSyncEventPayload,
+  type VoiceTokenResponse,
 } from '../shared/types';
 import { getLocalRuntime } from './localRuntime';
 
@@ -435,6 +437,22 @@ export const mafiaApi = {
         }),
       (userId) => getLocalRuntime().advancePhase(userId, gameId, expected_phase)
     ),
+
+  getVoiceToken: (roomId: string) =>
+    runWithFallback<VoiceTokenResponse>(
+      () =>
+        apiRequest<VoiceTokenResponse>(`/api/rooms/${roomId}/voice/token`, {
+          method: 'POST',
+          body: {},
+        }),
+      () => ({
+        allowed: false,
+        channel_kind: 'none',
+        channel_label: 'Voice Silenced',
+        reason: 'VOICE_DISABLED',
+        voice_revision: `local:${roomId}:disabled`,
+      })
+    ),
 };
 
 export interface RealtimeListeners {
@@ -442,6 +460,7 @@ export interface RealtimeListeners {
   onReaction: (reaction: ReactionBroadcast) => void;
   onKicked: () => void;
   onConnectionChange: (connected: boolean) => void;
+  onVoiceSync?: (event: VoiceSyncEventPayload) => void;
 }
 
 export class MafiaRealtimeClient {
@@ -532,6 +551,8 @@ export class MafiaRealtimeClient {
             this.listeners.onReaction(msg.data as ReactionBroadcast);
           } else if (msg.type === 'kicked') {
             this.listeners.onKicked();
+          } else if (msg.type === 'voice_sync' && msg.data) {
+            this.listeners.onVoiceSync?.(msg.data as VoiceSyncEventPayload);
           }
         } catch {
           // Ignore malformed message

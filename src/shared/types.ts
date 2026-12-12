@@ -131,6 +131,39 @@ export interface Room {
   settings: RoomSettings;
   created_at: string;
   active_game_id: string | null;
+  voice_epoch?: number;
+}
+
+export type VoiceChannelKind =
+  | 'lobby'
+  | 'day_living'
+  | 'night_mafia'
+  | 'dead'
+  | 'post_game'
+  | 'none';
+
+export type VoiceAccessReason =
+  | 'OK'
+  | 'PHASE_SILENT'
+  | 'NOT_IN_ROOM'
+  | 'BOT_NOT_ALLOWED'
+  | 'VOICE_DISABLED';
+
+export interface VoiceTokenResponse {
+  allowed: boolean;
+  channel_kind: VoiceChannelKind;
+  channel_label: string;
+  reason: VoiceAccessReason;
+  voice_revision: string;
+  ws_url?: string;
+  token?: string;
+  expires_at?: number;
+}
+
+export interface VoiceSyncEventPayload {
+  room_id: string;
+  reason: 'phase_changed' | 'eliminated' | 'revoked';
+  timestamp: number;
 }
 
 export interface GamePlayerPublic {

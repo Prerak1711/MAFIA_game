@@ -150,6 +150,12 @@ export const RATE_LIMIT_POLICIES = {
     maxPerIp: 60,
     message: 'Too many requests. Please try again shortly.',
   },
+  voiceToken: {
+    windowMs: 60_000,
+    maxPerUid: 20,
+    maxPerIp: 40,
+    message: 'Too many voice channel token requests. Please wait a moment.',
+  },
 } as const satisfies Record<string, RateLimitPolicy>;
 
 export type RateLimitPolicyName = keyof typeof RATE_LIMIT_POLICIES;

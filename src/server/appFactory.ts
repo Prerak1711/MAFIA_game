@@ -4,8 +4,15 @@ import type { Duplex } from 'node:stream';
 import path from 'node:path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { MafiaGameEngine, type PersistedState } from './gameEngine.ts';
+import { MafiaGameEngine, type PersistedState, type VoiceLifecycleEvent } from './gameEngine.ts';
 import { BotOrchestrator } from './botOrchestrator.ts';
+import { getLiveKitConfig } from './voiceConfig.ts';
+import { resolveVoiceAccess } from './voiceAccess.ts';
+import {
+  LiveKitVoiceTransportAdapter,
+  VoiceService,
+  type VoiceTransportAdapter,
+} from './voiceService.ts';
 import {
   AuthVerificationError,
   verifyFirebaseIdToken,
@@ -44,6 +51,7 @@ import {
   MafiaError,
   type ErrorCode,
   type ReactionBroadcast,
+  type VoiceSyncEventPayload,
 } from '../shared/types.ts';
 
 const DEFAULT_ALLOWED_ORIGINS = ['https://mafiagame-mu.vercel.app'];
@@ -153,6 +161,8 @@ export interface CreateMafiaServerOptions {
   now?: () => number;
   rng?: () => number;
   enableTimers?: boolean;
+  /** Optional custom LiveKit transport adapter (for deterministic tests) */
+  voiceAdapter?: VoiceTransportAdapter | null;
   /** Internal test hook: optionally inject a route throwing an unexpected error */
   registerTestRoutes?: (app: express.Express) => void;
 }
@@ -164,6 +174,7 @@ export interface MafiaServerInstance {
   engine: MafiaGameEngine;
   bots: BotOrchestrator;
   rateLimiter: RateLimiterService;
+  voiceService: VoiceService;
   close: () => Promise<void>;
 }
 
@@ -185,10 +196,63 @@ export async function createMafiaServer(
   // Track active WebSockets per verified Firebase UID for isolated per-user delivery
   const clientSockets = new Map<string, Set<WebSocket>>();
 
+  const resolvedVoiceAdapter: VoiceTransportAdapter | null = (() => {
+    if (options.voiceAdapter !== undefined) return options.voiceAdapter;
+    const cfg = getLiveKitConfig();
+    return cfg ? new LiveKitVoiceTransportAdapter(cfg) : null;
+  })();
+  const voiceService = new VoiceService(resolvedVoiceAdapter, nowFn);
+
+  function broadcastVoiceSync(
+    roomId: string,
+    reason: VoiceSyncEventPayload['reason'],
+    targetUserIds?: string[]
+  ): void {
+    const payload: { type: 'voice_sync'; data: VoiceSyncEventPayload } = {
+      type: 'voice_sync',
+      data: {
+        room_id: roomId,
+        reason,
+        timestamp: nowFn(),
+      },
+    };
+    if (targetUserIds) {
+      for (const uid of targetUserIds) {
+        sendToUser(uid, payload);
+      }
+      return;
+    }
+    const members = engine.roomMembers.get(roomId) ?? [];
+    for (const member of members) {
+      if (member.is_bot) continue;
+      sendToUser(member.user_id, payload);
+    }
+  }
+
+  function handleVoiceLifecycleEvent(event: VoiceLifecycleEvent): void {
+    if (event.type === 'member_removed') {
+      if (event.roomClosed) {
+        void voiceService.closeRoomScopes(event.activeScopeKeys);
+      } else {
+        void voiceService.evictParticipantFromScopes(event.activeScopeKeys, event.userId);
+      }
+      broadcastVoiceSync(event.roomId, 'revoked', [event.userId]);
+    } else if (event.type === 'player_eliminated') {
+      void voiceService.evictParticipantFromScopes(event.scopeKeysToEvict, event.userId);
+      broadcastVoiceSync(event.roomId, 'eliminated', [event.userId]);
+    } else if (event.type === 'phase_changed') {
+      if (event.closedScopeKeys.length > 0) {
+        void voiceService.closeRoomScopes(event.closedScopeKeys);
+      }
+      broadcastVoiceSync(event.roomId, 'phase_changed');
+    }
+  }
+
   const engine = new MafiaGameEngine(
     {
       onRoomUpdated: (roomId) => broadcastRoomSnapshot(roomId),
       onPersist: (state) => options.onPersist?.(state),
+      onVoiceLifecycleEvent: (evt) => handleVoiceLifecycleEvent(evt),
     },
     {
       initialState: options.initialState,
@@ -294,7 +358,7 @@ export async function createMafiaServer(
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
     if (isProduction || req.secure) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
@@ -360,7 +424,11 @@ export async function createMafiaServer(
 
   // Public health check for Render monitoring
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, server_time: nowFn() });
+    res.json({
+      ok: true,
+      server_time: nowFn(),
+      voice_enabled: voiceService.isEnabled(),
+    });
   });
 
   // Public leaderboard (read-only, IP rate-limited)
@@ -596,6 +664,42 @@ export async function createMafiaServer(
       handleError(req, res, err);
     }
   });
+
+  // Secure Server-Authoritative LiveKit Voice Token endpoint
+  // Never trusts client role, channel, phase, or user_id; derives everything from req.auth.uid + engine state.
+  app.post(
+    '/api/rooms/:roomId/voice/token',
+    requireAuth,
+    rateLimiter.middleware('voiceToken'),
+    async (req, res) => {
+      try {
+        const uid = requireVerifiedUid(req);
+        const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+        const { room, member, members } = engine.requireRoomMember(roomId, uid);
+        const activeGame = room.active_game_id
+          ? engine.games.get(room.active_game_id) ?? null
+          : null;
+
+        const access = resolveVoiceAccess({
+          room,
+          members,
+          game: activeGame,
+          userId: uid,
+        });
+
+        const payload = await voiceService.issueVoiceToken({
+          access,
+          uid,
+          displayName: member.username,
+          avatarId: member.avatar_id,
+        });
+
+        res.json(payload);
+      } catch (err) {
+        handleError(req, res, err);
+      }
+    }
+  );
 
   // Game action endpoints
   app.post('/api/games/:gameId/night-action', requireAuth, rateLimiter.middleware('gameAction'), (req, res) => {
@@ -939,6 +1043,7 @@ export async function createMafiaServer(
     engine,
     bots,
     rateLimiter,
+    voiceService,
     close,
   };
 }
