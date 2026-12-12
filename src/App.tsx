@@ -34,7 +34,14 @@ import {
   subscribeCloudLeaderboard,
   syncCloudMatchOutcome,
 } from './services/firebaseSync';
-import { audioEngine, type AudioSettings } from './services/audio';
+import {
+  DEFAULT_AUDIO_SETTINGS,
+  audioEngine,
+  clampVolume,
+  resolveMusicTrack,
+  type AudioSettings,
+} from './services/audio';
+import { AudioControl } from './components/AudioControl';
 import { useFirebaseAuth } from './components/FirebaseProvider';
 import { MafiaEmblem } from './components/DesignSystem';
 import { OnboardingScreen, SplashScreen } from './screens/SplashAndOnboarding';
@@ -69,15 +76,16 @@ function loadAudioSettings(): AudioSettings {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AudioSettings>;
       return {
-        soundEnabled: parsed.soundEnabled ?? true,
-        musicEnabled: parsed.musicEnabled ?? false,
-        hapticsEnabled: parsed.hapticsEnabled ?? true,
+        soundEnabled: parsed.soundEnabled ?? DEFAULT_AUDIO_SETTINGS.soundEnabled,
+        musicEnabled: parsed.musicEnabled ?? DEFAULT_AUDIO_SETTINGS.musicEnabled,
+        musicVolume: clampVolume(parsed.musicVolume ?? DEFAULT_AUDIO_SETTINGS.musicVolume),
+        hapticsEnabled: parsed.hapticsEnabled ?? DEFAULT_AUDIO_SETTINGS.hapticsEnabled,
       };
     }
   } catch {
     // Ignore
   }
-  return { soundEnabled: true, musicEnabled: false, hapticsEnabled: true };
+  return { ...DEFAULT_AUDIO_SETTINGS };
 }
 
 export default function App() {
@@ -140,6 +148,10 @@ export default function App() {
     const id = window.setTimeout(() => setToast(null), 4000);
     return () => window.clearTimeout(id);
   }, [toast]);
+
+  useEffect(() => {
+    return audioEngine.armAutoplayUnlock();
+  }, []);
 
   useEffect(() => {
     audioEngine.configure(audioSettings);
@@ -344,17 +356,33 @@ export default function App() {
     }
   }, [activeGame, applySnapshot, nowMs, serverOffsetMs]);
 
+  // Synchronize background music directly with authoritative room & game phase state
+  const currentMusicTrack = resolveMusicTrack({
+    inRoom: Boolean(activeRoom),
+    gamePhase: currentPhase,
+    winner: activeGame?.winner ?? null,
+    myTeam: snapshot?.my_role?.team ?? null,
+  });
+
+  useEffect(() => {
+    audioEngine.setMusicTrack(currentMusicTrack);
+  }, [currentMusicTrack]);
+
   // Phase transition sound effects & stats refresh on game_over
   useEffect(() => {
     if (currentPhase && currentPhase !== prevPhaseRef.current) {
       if (currentPhase === 'night') audioEngine.play('night');
       else if (currentPhase === 'morning') audioEngine.play('morning');
+      else if (currentPhase === 'voting') audioEngine.play('voting_start');
       else if (currentPhase === 'game_over') {
         const won =
           snapshot?.my_role && activeGame?.winner
             ? snapshot.my_role.team === activeGame.winner
             : false;
-        audioEngine.play(won ? 'victory' : 'defeat');
+        // When background music is muted, play the short SFX fanfare so the verdict still resonates
+        if (!audioSettings.musicEnabled || audioSettings.musicVolume <= 0) {
+          audioEngine.play(won ? 'victory' : 'defeat');
+        }
         void refreshMeta().then((meta) => {
           if (firebaseUser && meta) {
             void syncCloudMatchOutcome(
@@ -367,7 +395,15 @@ export default function App() {
       }
     }
     prevPhaseRef.current = currentPhase;
-  }, [activeGame?.winner, currentPhase, firebaseUser, refreshMeta, snapshot?.my_role]);
+  }, [
+    activeGame?.winner,
+    audioSettings.musicEnabled,
+    audioSettings.musicVolume,
+    currentPhase,
+    firebaseUser,
+    refreshMeta,
+    snapshot?.my_role,
+  ]);
 
   // Sync document.body.dataset.state for testability & shell hygiene
   useEffect(() => {
@@ -502,22 +538,38 @@ export default function App() {
     ? Math.max(0, (activeGame.phase_ends_at - (nowMs + serverOffsetMs)) / 1000)
     : 0;
 
+  const persistentAudioControl = (
+    <AudioControl
+      settings={audioSettings}
+      activeTrack={currentMusicTrack}
+      onUpdate={handleUpdateAudio}
+    />
+  );
+
   // 1. Splash screen (unless already inside an active room/game)
   if (view === 'splash' && !activeRoom) {
-    return <SplashScreen onEnter={handleEnterFromSplash} loading={booting} />;
+    return (
+      <>
+        {persistentAudioControl}
+        <SplashScreen onEnter={handleEnterFromSplash} loading={booting} />
+      </>
+    );
   }
 
   // 2. Onboarding screen
   if (view === 'onboarding' && !activeRoom) {
     return (
-      <OnboardingScreen
-        initialUsername={profile?.username ?? ''}
-        initialAvatarId={profile?.avatar_id ?? 0}
-        onComplete={handleCompleteOnboarding}
-        onGoogleSignIn={handleGoogleSignIn}
-        signingInWithGoogle={signingIn}
-        googleEmail={firebaseUser?.email ?? null}
-      />
+      <>
+        {persistentAudioControl}
+        <OnboardingScreen
+          initialUsername={profile?.username ?? ''}
+          initialAvatarId={profile?.avatar_id ?? 0}
+          onComplete={handleCompleteOnboarding}
+          onGoogleSignIn={handleGoogleSignIn}
+          signingInWithGoogle={signingIn}
+          googleEmail={firebaseUser?.email ?? null}
+        />
+      </>
     );
   }
 
@@ -532,6 +584,7 @@ export default function App() {
 
     return (
       <div className="min-h-screen bg-[#0E0E11] relative">
+        {persistentAudioControl}
         {!wsConnected && (
           <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#2A151B] border border-[#E0243F] text-xs text-[#F2F2F2] flex items-center gap-2 shadow-lg">
             <WifiOff className="w-4 h-4 text-[#E0243F]" />
@@ -542,7 +595,7 @@ export default function App() {
         {toast && (
           <div
             role="status"
-            className={`fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
+            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
               toast.kind === 'error'
                 ? 'bg-[#2A1217] border-[#F85149] text-[#F2F2F2]'
                 : 'bg-[#1F1F26] border-[#D4AF37]/60 text-[#F2F2F2]'
@@ -658,10 +711,11 @@ export default function App() {
   if (activeRoom && snapshot) {
     return (
       <div className="min-h-screen bg-[#0E0E11] relative">
+        {persistentAudioControl}
         {toast && (
           <div
             role="status"
-            className={`fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
+            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
               toast.kind === 'error'
                 ? 'bg-[#2A1217] border-[#F85149] text-[#F2F2F2]'
                 : 'bg-[#1F1F26] border-[#D4AF37]/60 text-[#F2F2F2]'
@@ -788,10 +842,11 @@ export default function App() {
 
       {/* Main Content Viewport */}
       <main className="flex-1 min-w-0 pb-20 md:pb-0">
+        {persistentAudioControl}
         {toast && (
           <div
             role="status"
-            className={`fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
+            className={`fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
               toast.kind === 'error'
                 ? 'bg-[#2A1217] border-[#F85149] text-[#F2F2F2]'
                 : 'bg-[#1F1F26] border-[#D4AF37]/60 text-[#F2F2F2]'

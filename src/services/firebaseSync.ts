@@ -22,7 +22,7 @@ import type {
   Role,
   Team,
 } from '../shared/types';
-import type { AudioSettings } from './audio';
+import { clampVolume, type AudioSettings } from './audio';
 
 // =============================================================================
 // Blueprint-Synchronized Constraints (verbatim from firebase-blueprint.json)
@@ -165,6 +165,7 @@ export async function hydrateAndEnsureCloudAccount(
       typeof existingUser?.musicEnabled === 'boolean'
         ? existingUser.musicEnabled
         : defaults.audioSettings.musicEnabled,
+    musicVolume: clampVolume(defaults.audioSettings.musicVolume),
     hapticsEnabled:
       typeof existingUser?.hapticsEnabled === 'boolean'
         ? existingUser.hapticsEnabled

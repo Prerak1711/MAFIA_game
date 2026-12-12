@@ -404,6 +404,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <button
               type="button"
               disabled={!audioSettings.soundEnabled}
+              onClick={() => audioEngine.play('voting_start')}
+              className="px-3 py-1.5 rounded-lg bg-[#1F1F26] hover:bg-[#2A2A35] border border-[#2F2F3D] text-xs font-medium text-[#F2F2F2] disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            >
+              Voting Start
+            </button>
+            <button
+              type="button"
+              disabled={!audioSettings.soundEnabled}
               onClick={() => audioEngine.play('vote_tick')}
               className="px-3 py-1.5 rounded-lg bg-[#1F1F26] hover:bg-[#2A2A35] border border-[#2F2F3D] text-xs font-medium text-[#F2F2F2] disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap shrink-0"
             >
@@ -431,13 +439,49 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </div>
         </div>
         <ToggleRow
-          label="Ambient Soundscape"
-          description="Subtle low nocturnal drone during matches."
+          label="Background Music"
+          description="Dynamic neo-noir soundtrack synchronized to Main Menu, Waiting Room, Night, Day, Voting, and Game Over."
           checked={audioSettings.musicEnabled}
-          onToggle={() =>
-            onUpdateAudio({ ...audioSettings, musicEnabled: !audioSettings.musicEnabled })
-          }
+          onToggle={() => {
+            audioEngine.unlockFromUserGesture();
+            onUpdateAudio({
+              ...audioSettings,
+              musicEnabled: !audioSettings.musicEnabled,
+              musicVolume:
+                !audioSettings.musicEnabled && audioSettings.musicVolume <= 0.05
+                  ? 0.55
+                  : audioSettings.musicVolume,
+            });
+          }}
         />
+        <div className="py-4 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <label htmlFor="settings-music-volume" className="text-sm font-semibold text-[#F2F2F2]">
+              Music Volume
+            </label>
+            <span className="font-timer text-sm text-[#F1D98C] tabular-nums">
+              {!audioSettings.musicEnabled ? 'Muted' : `${Math.round(audioSettings.musicVolume * 100)}%`}
+            </span>
+          </div>
+          <input
+            id="settings-music-volume"
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={audioSettings.musicEnabled ? Math.round(audioSettings.musicVolume * 100) : 0}
+            onChange={(e) => {
+              const nextVol = Number(e.target.value) / 100;
+              audioEngine.unlockFromUserGesture();
+              onUpdateAudio({
+                ...audioSettings,
+                musicEnabled: nextVol > 0,
+                musicVolume: nextVol,
+              });
+            }}
+            className="w-full h-1.5 rounded-lg appearance-none bg-[#2A2A36] accent-[#D4AF37] cursor-pointer"
+          />
+        </div>
         <ToggleRow
           label="Haptic Feedback"
           description="Tactile vibration pulses on supported touch devices."
