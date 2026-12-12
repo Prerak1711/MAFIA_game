@@ -1,4 +1,4 @@
-import { auth } from '../firebase';
+import { auth, getFreshIdToken, waitForAuthReady } from '../firebase';
 import {
   MafiaError,
   type ChatChannel,
@@ -40,7 +40,12 @@ export function getOrCreateSessionUserId(): string {
 }
 
 export const ERROR_MESSAGES: Record<
-  ErrorCode | 'AUTH_REQUIRED' | 'INVALID_TOKEN' | 'TOKEN_EXPIRED' | 'AUTH_UNAVAILABLE',
+  | ErrorCode
+  | 'AUTH_REQUIRED'
+  | 'INVALID_TOKEN'
+  | 'TOKEN_EXPIRED'
+  | 'AUTH_UNAVAILABLE'
+  | 'BACKEND_OUTDATED',
   string
 > = {
   NOT_IN_ROOM: 'You are not currently in that room.',
@@ -61,6 +66,8 @@ export const ERROR_MESSAGES: Record<
   INVALID_TOKEN: 'Your authentication session is invalid. Please sign in again.',
   TOKEN_EXPIRED: 'Your session expired. Please sign in again.',
   AUTH_UNAVAILABLE: 'Authentication service is temporarily unavailable.',
+  BACKEND_OUTDATED:
+    'The multiplayer backend needs to be redeployed with Firebase Authentication enabled.',
 };
 
 export class ApiError extends Error {
@@ -114,16 +121,6 @@ export async function detectTransportMode(): Promise<'remote' | 'local'> {
   return probePromise;
 }
 
-async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) return null;
-  try {
-    return await currentUser.getIdToken(forceRefresh);
-  } catch {
-    return null;
-  }
-}
-
 function mapLocalError(err: unknown): never {
   if (err instanceof MafiaError) {
     const mapped =
@@ -147,8 +144,15 @@ async function runWithFallback<T>(
   localCall: (userId: string) => T,
   options: FallbackOptions = {}
 ): Promise<T> {
-  const mode = await detectTransportMode();
-  const userId = getOrCreateSessionUserId();
+  const [mode, firebaseUser] = await Promise.all([
+    detectTransportMode(),
+    options.isPublic ? Promise.resolve(auth.currentUser) : waitForAuthReady(),
+  ]);
+
+  if (firebaseUser?.uid) {
+    setActiveAuthUserId(firebaseUser.uid);
+  }
+  const userId = firebaseUser?.uid ?? getOrCreateSessionUserId();
 
   if (options.preferLocal || mode === 'local') {
     try {
@@ -158,7 +162,7 @@ async function runWithFallback<T>(
     }
   }
 
-  if (!options.isPublic && !auth.currentUser) {
+  if (!options.isPublic && !firebaseUser) {
     if (options.requireRemoteAuth) {
       throw new ApiError('AUTH_REQUIRED', ERROR_MESSAGES.AUTH_REQUIRED);
     }
@@ -182,7 +186,7 @@ async function apiRequest<T>(
   };
 
   if (!options.isPublic) {
-    const token = await getFirebaseIdToken(isRetry);
+    const token = await getFreshIdToken(isRetry);
     if (!token) {
       throw new ApiError('AUTH_REQUIRED', ERROR_MESSAGES.AUTH_REQUIRED);
     }
@@ -211,6 +215,10 @@ async function apiRequest<T>(
   }
 
   if (!res.ok) {
+    // Detect un-redeployed legacy backend still checking removed x-user-id header
+    if (data.error?.message === 'Missing session user identifier.') {
+      throw new ApiError('BACKEND_OUTDATED', ERROR_MESSAGES.BACKEND_OUTDATED);
+    }
     const code = data.error?.code ?? 'UNKNOWN_ERROR';
     const mapped =
       code in ERROR_MESSAGES
@@ -441,10 +449,10 @@ export class MafiaRealtimeClient {
 
   connect(): void {
     this.closedManually = false;
-    detectTransportMode()
-      .then((mode) => {
+    Promise.all([detectTransportMode(), waitForAuthReady()])
+      .then(([mode, firebaseUser]) => {
         if (this.closedManually) return;
-        if (mode === 'local' || !auth.currentUser) {
+        if (mode === 'local' || !firebaseUser) {
           this.connectLocal();
         } else {
           void this.openSocket();
@@ -456,7 +464,7 @@ export class MafiaRealtimeClient {
   }
 
   private connectLocal(): void {
-    const userId = getOrCreateSessionUserId();
+    const userId = auth.currentUser?.uid ?? getOrCreateSessionUserId();
     this.listeners.onConnectionChange(true);
     this.localUnsubscribe = getLocalRuntime().subscribe({
       userId,
@@ -468,7 +476,7 @@ export class MafiaRealtimeClient {
 
   private async openSocket(): Promise<void> {
     if (this.closedManually) return;
-    const token = await getFirebaseIdToken(this.consecutiveFailures > 0);
+    const token = await getFreshIdToken(this.consecutiveFailures > 0);
     if (this.closedManually) return;
     if (!token) {
       // Signed out while reconnecting; stay offline without sending unauthenticated WS requests

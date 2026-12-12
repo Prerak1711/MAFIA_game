@@ -987,3 +987,37 @@ test('12. Legitimate authenticated multiplayer game flow works end-to-end', asyn
     await h.close();
   }
 });
+
+test('13. Cold-start verified Firebase users can create and join rooms without prior profile call or x-user-id', async () => {
+  const h = await startTestServer();
+  try {
+    // Neither host nor p2 has called POST /api/profile yet (simulates fresh Render cold start)
+    const createRes = await apiJson<{
+      room: { id: string; code: string; host_user_id: string };
+      snapshot: ClientGameSnapshot;
+    }>(h.baseUrl, '/api/rooms', {
+      method: 'POST',
+      token: TOK.host,
+      body: { timer_preset: 'normal', reveal_role_on_death: true },
+    });
+    assert.equal(createRes.status, 200);
+    assert.equal(createRes.body.room.host_user_id, 'uid_host');
+    assert.equal(createRes.body.snapshot.members.length, 1);
+    assert.equal(createRes.body.snapshot.members[0].user_id, 'uid_host');
+
+    const joinRes = await apiJson<{
+      room: { id: string };
+      snapshot: ClientGameSnapshot;
+    }>(h.baseUrl, '/api/rooms/join', {
+      method: 'POST',
+      token: TOK.p2,
+      body: { code: createRes.body.room.code },
+    });
+    assert.equal(joinRes.status, 200);
+    assert.equal(joinRes.body.snapshot.members.length, 2);
+    assert.ok(joinRes.body.snapshot.members.some((m) => m.user_id === 'uid_p2'));
+  } finally {
+    await h.close();
+  }
+});
+

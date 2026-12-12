@@ -238,6 +238,24 @@ export async function createMafiaServer(
     return { roomId: game.room_id };
   }
 
+  /**
+   * Ensures a verified Firebase user has a server-side profile record (e.g., after
+   * a Render cold start resets ephemeral memory) using strictly verified JWT claims.
+   */
+  function ensureAuthenticatedProfile(req: express.Request): string {
+    const uid = requireVerifiedUid(req);
+    if (!engine.getProfile(uid)) {
+      const candidate =
+        req.auth?.name?.trim() ||
+        req.auth?.email?.split('@')[0]?.trim() ||
+        'Operative';
+      const cleaned = candidate.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 20);
+      const safeUsername = cleaned.length >= 2 ? cleaned : 'Operative';
+      engine.upsertProfile(uid, safeUsername, 0);
+    }
+    return uid;
+  }
+
   function handleError(req: express.Request, res: express.Response, err: unknown): void {
     if (err instanceof AuthVerificationError) {
       res.status(err.status).json({
@@ -389,7 +407,7 @@ export async function createMafiaServer(
   // Room endpoints (all require verified Firebase Auth + membership/host validation)
   app.post('/api/rooms', requireAuth, rateLimiter.middleware('roomCreate'), (req, res) => {
     try {
-      const uid = requireVerifiedUid(req);
+      const uid = ensureAuthenticatedProfile(req);
       const body = isPlainObject(req.body) ? req.body : {};
       const timerPreset = validateTimerPreset(body.timer_preset);
       const revealRoleOnDeath = validateBooleanOptional(
@@ -411,7 +429,7 @@ export async function createMafiaServer(
     const uid = req.auth?.uid ?? null;
     const ip = normalizeClientIp(req.ip ?? req.socket.remoteAddress);
     try {
-      const verifiedUid = requireVerifiedUid(req);
+      const verifiedUid = ensureAuthenticatedProfile(req);
       const body = isPlainObject(req.body) ? req.body : {};
       const code = validateRoomCode(body.code);
       const room = engine.joinRoom(verifiedUid, code);

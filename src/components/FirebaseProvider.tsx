@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
-import { auth, signInWithGoogle, signOutGoogle } from '../firebase';
+import { auth, signInWithGoogle, signOutGoogle, waitForAuthReady } from '../firebase';
+import { setActiveAuthUserId } from '../services/api';
 
 interface FirebaseAuthContextValue {
   user: User | null;
@@ -32,11 +33,27 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      if (!active) return;
+      setActiveAuthUserId(nextUser?.uid ?? null);
       setUser(nextUser);
       setAuthReady(true);
     });
-    return unsubscribe;
+
+    // Guarantee authReady flips even if persisted session finishes settling immediately
+    void waitForAuthReady().then((restoredUser) => {
+      if (!active) return;
+      setActiveAuthUserId(restoredUser?.uid ?? null);
+      setUser(restoredUser);
+      setAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   const signIn = useCallback(async () => {

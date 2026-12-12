@@ -25,7 +25,6 @@ import {
   MafiaRealtimeClient,
   getOrCreateSessionUserId,
   mafiaApi,
-  setActiveAuthUserId,
 } from './services/api';
 import {
   hydrateAndEnsureCloudAccount,
@@ -99,9 +98,8 @@ export default function App() {
     clearAuthError,
   } = useFirebaseAuth();
 
-  // Keep game session user ID aligned with Firebase Auth UID when signed in
-  setActiveAuthUserId(firebaseUser?.uid ?? null);
-  const userId = getOrCreateSessionUserId();
+  // Prefer verified Firebase Auth UID when signed in; fall back to local guest ID for offline solo mode
+  const userId = firebaseUser?.uid ?? getOrCreateSessionUserId();
 
   const params = new URLSearchParams(window.location.search);
   const autoStart = params.get('autostart') === '1';
@@ -137,6 +135,7 @@ export default function App() {
   const prevPhaseRef = useRef<GamePhase | null>(null);
   const advanceCalledKeyRef = useRef<string | null>(null);
   const cloudHydratedUidRef = useRef<string | null>(null);
+  const hydratingUidRef = useRef<string | null>(null);
 
   const showToast = useCallback((message: string, kind: 'error' | 'info' = 'info') => {
     setToast({ kind, message });
@@ -202,12 +201,21 @@ export default function App() {
     if (!authReady) return;
     if (!firebaseUser || !firebaseUid) {
       cloudHydratedUidRef.current = null;
+      hydratingUidRef.current = null;
       setCloudLeaderboard(null);
       return;
     }
 
     let active = true;
     const hydrate = async () => {
+      // Prevent duplicate concurrent or repeated profile initialization for the same UID
+      if (
+        hydratingUidRef.current === firebaseUid ||
+        cloudHydratedUidRef.current === firebaseUid
+      ) {
+        return;
+      }
+      hydratingUidRef.current = firebaseUid;
       try {
         const localMeta = await mafiaApi.getProfile().catch(() => null);
         const cloud = await hydrateAndEnsureCloudAccount(firebaseUser, {
@@ -227,11 +235,18 @@ export default function App() {
           return [...cloud.history, ...prev.filter((h) => !seen.has(h.game_id))];
         });
 
-        // Mirror cloud alias & avatar into the active room runtime so lobbies display the synced name
-        await mafiaApi
-          .saveProfile(cloud.profile.username, cloud.profile.avatar_id)
-          .catch(() => {});
+        // Mirror cloud alias & avatar into the active room runtime only if missing or changed
+        const needsServerSync =
+          !localMeta?.profile ||
+          localMeta.profile.username !== cloud.profile.username ||
+          localMeta.profile.avatar_id !== cloud.profile.avatar_id;
+        if (needsServerSync) {
+          await mafiaApi
+            .saveProfile(cloud.profile.username, cloud.profile.avatar_id)
+            .catch(() => {});
+        }
       } catch (err) {
+        hydratingUidRef.current = null;
         if (!active) return;
         const msg = err instanceof Error ? err.message : 'Unable to sync with Firebase.';
         if (msg.includes('Quota exceeded')) {
@@ -251,6 +266,9 @@ export default function App() {
 
     return () => {
       active = false;
+      if (cloudHydratedUidRef.current !== firebaseUid) {
+        hydratingUidRef.current = null;
+      }
       unsubscribeLeaderboard();
     };
   }, [authReady, firebaseUid]);
@@ -262,8 +280,9 @@ export default function App() {
     }
   }, []);
 
-  // Bootstrap session + active game reconnect + WebSocket realtime
+  // Bootstrap session + active game reconnect + WebSocket realtime ONLY after Firebase Auth initializes
   useEffect(() => {
+    if (!authReady) return;
     let mounted = true;
 
     const init = async () => {
@@ -459,6 +478,10 @@ export default function App() {
   };
 
   const handleGoogleSignOut = async () => {
+    cloudHydratedUidRef.current = null;
+    hydratingUidRef.current = null;
+    setSnapshot(null);
+    setReactions([]);
     await logOut();
     showToast('Signed out of Google Cloud Sync.');
   };
