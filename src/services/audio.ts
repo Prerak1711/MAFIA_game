@@ -433,6 +433,7 @@ interface ActiveTrackSession {
   timerId: ReturnType<typeof setInterval> | null;
   stopped: boolean;
   fadeOut: (fadeOutSec: number) => void;
+  setVolume?: (volume: number) => void;
 }
 
 export class NoirAudioEngine {
@@ -533,6 +534,12 @@ export class NoirAudioEngine {
       } catch {
         // Ignore on minimal mock contexts
       }
+    }
+
+    if (this.activeSession?.setVolume) {
+      this.activeSession.setVolume(
+        normalized.musicEnabled ? normalized.musicVolume : 0
+      );
     }
 
     if (!normalized.musicEnabled || normalized.musicVolume <= 0) {
@@ -666,23 +673,54 @@ export class NoirAudioEngine {
     audioEl.volume = 0;
 
     let fadedOut = false;
+    let fadeTimer: ReturnType<typeof setInterval> | null = null;
     const busGain = ctx.createGain();
+
+    const clearFade = () => {
+      if (fadeTimer !== null) {
+        clearInterval(fadeTimer);
+        fadeTimer = null;
+      }
+    };
+
+    const rampVolume = (target: number, durationSec: number, onDone?: () => void) => {
+      clearFade();
+      const clampedTarget = clampVolume(target);
+      const startVol = audioEl.volume;
+      const steps = Math.max(1, Math.round(durationSec / 0.04));
+      let step = 0;
+      fadeTimer = setInterval(() => {
+        step += 1;
+        const progress = Math.min(1, step / steps);
+        audioEl.volume = clampVolume(startVol + (clampedTarget - startVol) * progress);
+        if (progress >= 1) {
+          clearFade();
+          onDone?.();
+        }
+      }, 40);
+    };
 
     const session: ActiveTrackSession = {
       trackId,
       busGain,
       timerId: null,
       stopped: false,
-      fadeOut: () => {
+      setVolume: (nextVol: number) => {
+        if (session.stopped || fadedOut) return;
+        rampVolume(nextVol, 0.14);
+      },
+      fadeOut: (fadeOutSec: number) => {
         if (fadedOut) return;
         fadedOut = true;
         session.stopped = true;
-        try {
-          audioEl.pause();
-          audioEl.currentTime = 0;
-        } catch {
-          // Ignore
-        }
+        rampVolume(0, Math.max(0.15, fadeOutSec), () => {
+          try {
+            audioEl.pause();
+            audioEl.currentTime = 0;
+          } catch {
+            // Ignore
+          }
+        });
       },
     };
     this.activeSession = session;
@@ -690,6 +728,7 @@ export class NoirAudioEngine {
     audioEl.addEventListener(
       'error',
       () => {
+        clearFade();
         this.failedExternalTracks.add(trackId);
         if (this.activeSession === session && !session.stopped) {
           this.activeSession = null;
@@ -706,9 +745,11 @@ export class NoirAudioEngine {
           audioEl.pause();
           return;
         }
-        audioEl.volume = this.settings.musicEnabled ? this.settings.musicVolume : 0;
+        const target = this.settings.musicEnabled ? this.settings.musicVolume : 0;
+        rampVolume(target, 0.85);
       })
       .catch(() => {
+        clearFade();
         this.failedExternalTracks.add(trackId);
         if (this.activeSession === session && !session.stopped) {
           this.activeSession = null;
@@ -1228,3 +1269,22 @@ export class NoirAudioEngine {
 }
 
 export const audioEngine = new NoirAudioEngine();
+
+// Auto-register public/audio/mafia-theme.mp3 for the lobby soundtrack only when present
+// in the project at build time, avoiding 404 console errors while seamlessly falling back
+// to the procedural Web Audio noir score if absent or unplayable.
+try {
+  const bundledAudio =
+    typeof import.meta !== 'undefined' &&
+    typeof (import.meta as unknown as { glob?: (p: string) => Record<string, unknown> }).glob ===
+      'function'
+      ? (import.meta as unknown as { glob: (p: string) => Record<string, unknown> }).glob(
+          '/public/audio/mafia-theme.mp3'
+        )
+      : {};
+  if (Object.keys(bundledAudio).length > 0) {
+    audioEngine.registerExternalTrack('lobby', '/audio/mafia-theme.mp3');
+  }
+} catch {
+  // Ignore outside Vite bundler (e.g. Node unit tests)
+}

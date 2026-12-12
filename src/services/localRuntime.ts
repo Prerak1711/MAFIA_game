@@ -137,6 +137,12 @@ class LocalMafiaRuntime {
   private ensureTicker(): void {
     if (this.tickTimer !== null || typeof window === 'undefined') return;
     this.tickTimer = window.setInterval(() => {
+      for (const sub of this.subscribers) {
+        const activeRoom = this.engine.findUserActiveRoom(sub.userId);
+        if (activeRoom) {
+          this.engine.heartbeat(activeRoom.id, sub.userId, true);
+        }
+      }
       this.engine.tick();
       this.bots.tickBots();
     }, 1000);

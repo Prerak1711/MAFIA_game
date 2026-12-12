@@ -740,7 +740,7 @@ export default function App() {
         {toast && (
           <div
             role="status"
-            className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
+            className={`fixed top-24 sm:top-20 left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-2rem)] max-w-sm px-4 py-3 rounded-xl border text-sm flex items-center gap-2.5 shadow-xl ${
               toast.kind === 'error'
                 ? 'bg-[#2A1217] border-[#F85149] text-[#F2F2F2]'
                 : 'bg-[#1F1F26] border-[#D4AF37]/60 text-[#F2F2F2]'
