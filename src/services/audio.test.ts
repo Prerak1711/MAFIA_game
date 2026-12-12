@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NoirAudioEngine, getVotingTickSoundKind } from './audio';
+import { NoirAudioEngine, getVotingTickSoundKind } from './audio.ts';
 
 function createMockAudioContext() {
   const counts = {

@@ -88,6 +88,9 @@ interface OnboardingScreenProps {
   initialUsername?: string;
   initialAvatarId?: number;
   onComplete: (username: string, avatarId: number) => Promise<void>;
+  onGoogleSignIn?: () => Promise<void>;
+  signingInWithGoogle?: boolean;
+  googleEmail?: string | null;
 }
 
 const RULE_SLIDES = [
@@ -112,12 +115,25 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   initialUsername = '',
   initialAvatarId = 0,
   onComplete,
+  onGoogleSignIn,
+  signingInWithGoogle = false,
+  googleEmail = null,
 }) => {
   const [slideIndex, setSlideIndex] = useState(0);
   const [username, setUsername] = useState(initialUsername);
   const [avatarId, setAvatarId] = useState(initialAvatarId);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (initialUsername && !username) {
+      setUsername(initialUsername);
+    }
+  }, [initialUsername, username]);
+
+  useEffect(() => {
+    setAvatarId(initialAvatarId);
+  }, [initialAvatarId]);
 
   const slide = RULE_SLIDES[slideIndex];
   const SlideIcon = slide.icon;
@@ -271,10 +287,29 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             </div>
           </div>
 
-          <ActionButton type="submit" fullWidth disabled={saving}>
-            {saving ? 'Saving Profile…' : 'Confirm Identity'}
-            <ArrowRight className="w-4 h-4" />
-          </ActionButton>
+          <div className="space-y-3">
+            <ActionButton type="submit" fullWidth disabled={saving}>
+              {saving ? 'Saving Profile…' : 'Confirm Identity'}
+              <ArrowRight className="w-4 h-4" />
+            </ActionButton>
+
+            {onGoogleSignIn && !googleEmail && (
+              <button
+                type="button"
+                disabled={signingInWithGoogle}
+                onClick={() => void onGoogleSignIn()}
+                className="w-full h-11 px-4 rounded-xl bg-[#1F1F26] hover:bg-[#282833] border border-[#2F2F3D] text-sm font-medium text-[#F2F2F2] disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {signingInWithGoogle ? 'Connecting Google Account…' : 'Sign in with Google to Sync Cloud Progress'}
+              </button>
+            )}
+
+            {googleEmail && (
+              <p className="text-xs text-center text-[#A0A0AB]">
+                Cloud sync active for <span className="text-[#F1D98C]">{googleEmail}</span>
+              </p>
+            )}
+          </div>
         </form>
       </div>
     </main>

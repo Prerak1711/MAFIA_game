@@ -1,10 +1,3 @@
-function randomId(): string {
-  if (typeof globalThis !== 'undefined' && globalThis.crypto?.randomUUID) {
-    return globalThis.crypto.randomUUID();
-  }
-  return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
 import {
   MafiaError,
   buildRoomSettings,
@@ -32,7 +25,14 @@ import {
   type TimerPreset,
   type VoteTallyEntry,
   type VoteTallyPayload,
-} from '../shared/types';
+} from '../shared/types.ts';
+
+function randomId(): string {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID();
+  }
+  return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 // Unambiguous room-code alphabet from §5.7 (no 0/O/1/I)
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';

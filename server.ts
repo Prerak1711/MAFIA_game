@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
@@ -16,6 +17,30 @@ import {
 
 const PORT = Number(process.env.PORT ?? 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+
+const DEFAULT_ALLOWED_ORIGINS = ['https://mafiagame-mu.vercel.app'];
+const DEV_ALLOWED_ORIGINS = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+];
+
+function buildAllowedOrigins(): Set<string> {
+  const configured = [process.env.CORS_ORIGINS, process.env.FRONTEND_URL]
+    .filter(Boolean)
+    .flatMap((val) => String(val).split(','))
+    .map((origin) => origin.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+
+  return new Set([
+    ...DEFAULT_ALLOWED_ORIGINS,
+    ...configured,
+    ...(isProduction ? [] : DEV_ALLOWED_ORIGINS),
+  ]);
+}
+
+const allowedOrigins = buildAllowedOrigins();
 
 // Track active WebSockets per userId for strictly isolated per-user state delivery
 const clientSockets = new Map<string, Set<WebSocket>>();
@@ -81,6 +106,33 @@ function getCallerId(req: express.Request): string {
 
 async function startServer(): Promise<void> {
   const app = express();
+  app.set('trust proxy', 1);
+
+  // Origin-allowlisted CORS for cross-origin Vercel frontend + preflight support
+  app.use((req, res, next) => {
+    const origin = req.headers.origin?.replace(/\/$/, '');
+    const isAllowed = Boolean(origin && allowedOrigins.has(origin));
+
+    if (isAllowed && origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-user-id');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+
+    if (req.method === 'OPTIONS') {
+      if (isAllowed || !origin) {
+        res.sendStatus(204);
+      } else {
+        res.status(403).json({ error: { code: 'CORS_DENIED', message: 'Origin not allowed.' } });
+      }
+      return;
+    }
+
+    next();
+  });
+
   app.use(express.json());
 
   // Health
@@ -376,7 +428,12 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Frontend serving (Vite dev middleware in dev, dist in prod)
+  // Return JSON 404 for unknown API paths instead of falling through to SPA HTML
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: { code: 'NOT_FOUND', message: 'API route not found.' } });
+  });
+
+  // Frontend serving (Vite dev middleware in dev, dist in prod when present)
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -386,10 +443,17 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
+    const indexHtmlPath = path.join(distDir, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(indexHtmlPath);
+      });
+    } else {
+      app.get('/', (_req, res) => {
+        res.json({ ok: true, service: 'mafia-multiplayer-backend' });
+      });
+    }
   }
 
   const server = http.createServer(app);
@@ -397,9 +461,9 @@ async function startServer(): Promise<void> {
   // WebSocket Realtime sync on same port (§7.2)
   const wss = new WebSocketServer({ server, path: '/ws' });
   wss.on('connection', (ws, req) => {
-    const url = new URL(req.url ?? '/ws', `http://${req.headers.host ?? 'localhost'}`);
-    const userId = url.searchParams.get('userId');
-    if (!userId) {
+    const url = new URL(req.url ?? '/ws', 'http://localhost');
+    const userId = url.searchParams.get('userId')?.trim();
+    if (!userId || userId.length < 3) {
       ws.close(1008, 'Missing userId');
       return;
     }
@@ -448,6 +512,15 @@ async function startServer(): Promise<void> {
     });
   });
 
+  // Protocol-level WebSocket keepalive every 30s for Render reverse proxy stability
+  setInterval(() => {
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.ping();
+      }
+    }
+  }, 30_000);
+
   // Server authoritative timer ticker (1s granularity for crisp countdowns + bots)
   setInterval(() => {
     engine.tick();
@@ -455,7 +528,7 @@ async function startServer(): Promise<void> {
   }, 1000);
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`MAFIA server listening on http://localhost:${PORT}`);
+    console.log(`MAFIA server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

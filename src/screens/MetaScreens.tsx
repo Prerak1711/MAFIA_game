@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Award, Check, Info, Save, Volume2, VolumeX } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Award, Check, Cloud, Info, LogOut, Save, Volume2, VolumeX } from 'lucide-react';
 import type {
   GameHistoryEntry,
   LeaderboardEntry,
@@ -18,6 +18,10 @@ interface ProfileScreenProps {
   stats: PlayerStats;
   history: GameHistoryEntry[];
   onSaveProfile: (username: string, avatarId: number) => Promise<void>;
+  cloudEmail?: string | null;
+  signingIn?: boolean;
+  onGoogleSignIn?: () => Promise<void>;
+  onGoogleSignOut?: () => Promise<void>;
 }
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
@@ -25,11 +29,20 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   stats,
   history,
   onSaveProfile,
+  cloudEmail,
+  signingIn = false,
+  onGoogleSignIn,
+  onGoogleSignOut,
 }) => {
   const [username, setUsername] = useState(profile.username);
   const [avatarId, setAvatarId] = useState(profile.avatar_id);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  useEffect(() => {
+    setUsername(profile.username);
+    setAvatarId(profile.avatar_id);
+  }, [profile.username, profile.avatar_id]);
 
   const winRate =
     stats.games_played > 0 ? Math.round((stats.wins / stats.games_played) * 100) : 0;
@@ -49,11 +62,46 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-8 py-6 sm:py-10 space-y-8 animate-fade-slide">
-      <header className="pb-5 border-b border-[#252530]">
-        <p className="text-xs text-[#D4AF37]">Personal Dossier</p>
-        <h1 className="font-display text-3xl font-bold text-[#F2F2F2] mt-1">
-          Profile & Career Record
-        </h1>
+      <header className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[#252530]">
+        <div>
+          <p className="text-xs text-[#D4AF37]">Personal Dossier</p>
+          <h1 className="font-display text-3xl font-bold text-[#F2F2F2] mt-1">
+            Profile & Career Record
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {cloudEmail ? (
+            <>
+              <div className="text-right">
+                <p className="text-xs text-[#A0A0AB]">Google Cloud Sync</p>
+                <p className="text-sm font-medium text-[#F1D98C]">{cloudEmail}</p>
+              </div>
+              {onGoogleSignOut && (
+                <button
+                  type="button"
+                  onClick={() => void onGoogleSignOut()}
+                  className="h-10 px-3.5 rounded-xl bg-[#1F1F26] hover:bg-[#2A2A35] border border-[#2F2F3D] text-xs font-medium text-[#F2F2F2] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-[#A0A0AB]" />
+                  Sign Out
+                </button>
+              )}
+            </>
+          ) : (
+            onGoogleSignIn && (
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void onGoogleSignIn()}
+                className="h-10 px-4 rounded-xl bg-[#26141A] hover:bg-[#341A22] border border-[#D4AF37]/50 text-xs font-semibold text-[#F1D98C] inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                <Cloud className="w-4 h-4" />
+                {signingIn ? 'Connecting…' : 'Sign in with Google'}
+              </button>
+            )
+          )}
+        </div>
       </header>
 
       {/* Stats Strip */}
@@ -180,11 +228,17 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
 interface LeaderboardScreenProps {
   entries: LeaderboardEntry[];
   currentUserId: string;
+  isCloudSignedIn?: boolean;
+  signingIn?: boolean;
+  onGoogleSignIn?: () => Promise<void>;
 }
 
 export const LeaderboardScreen: React.FC<LeaderboardScreenProps> = ({
   entries,
   currentUserId,
+  isCloudSignedIn = false,
+  signingIn = false,
+  onGoogleSignIn,
 }) => {
   const myEntry = entries.find((e) => e.user_id === currentUserId);
 
@@ -192,19 +246,34 @@ export const LeaderboardScreen: React.FC<LeaderboardScreenProps> = ({
     <div className="max-w-4xl mx-auto px-4 sm:px-8 py-6 sm:py-10 space-y-6 animate-fade-slide">
       <header className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[#252530]">
         <div>
-          <p className="text-xs text-[#D4AF37]">City Standings</p>
+          <p className="text-xs text-[#D4AF37]">
+            {isCloudSignedIn ? 'Live Cloud Standings' : 'City Standings'}
+          </p>
           <h1 className="font-display text-3xl font-bold text-[#F2F2F2] mt-1">
             Top 50 Leaderboard
           </h1>
         </div>
-        {myEntry && (
-          <div className="text-right">
-            <p className="text-xs text-[#A0A0AB]">Your Standing</p>
-            <p className="font-timer text-2xl font-semibold text-[#F1D98C] tabular-nums">
-              Rank #{myEntry.rank} · {myEntry.wins} Wins
-            </p>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-4">
+          {!isCloudSignedIn && onGoogleSignIn && (
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={() => void onGoogleSignIn()}
+              className="h-10 px-4 rounded-xl bg-[#26141A] hover:bg-[#341A22] border border-[#D4AF37]/50 text-xs font-semibold text-[#F1D98C] inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer transition-colors"
+            >
+              <Cloud className="w-4 h-4" />
+              {signingIn ? 'Connecting…' : 'Sign in with Google for Cloud Leaderboard'}
+            </button>
+          )}
+          {myEntry && (
+            <div className="text-right">
+              <p className="text-xs text-[#A0A0AB]">Your Standing</p>
+              <p className="font-timer text-2xl font-semibold text-[#F1D98C] tabular-nums">
+                Rank #{myEntry.rank} · {myEntry.wins} Wins
+              </p>
+            </div>
+          )}
+        </div>
       </header>
 
       <section className="bg-[#17171C] border border-[#282834] rounded-2xl overflow-hidden">

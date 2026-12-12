@@ -25,8 +25,17 @@ import {
   MafiaRealtimeClient,
   getOrCreateSessionUserId,
   mafiaApi,
+  setActiveAuthUserId,
 } from './services/api';
+import {
+  hydrateAndEnsureCloudAccount,
+  saveCloudAudioSettings,
+  saveCloudProfile,
+  subscribeCloudLeaderboard,
+  syncCloudMatchOutcome,
+} from './services/firebaseSync';
 import { audioEngine, type AudioSettings } from './services/audio';
+import { useFirebaseAuth } from './components/FirebaseProvider';
 import { MafiaEmblem } from './components/DesignSystem';
 import { OnboardingScreen, SplashScreen } from './screens/SplashAndOnboarding';
 import {
@@ -72,7 +81,20 @@ function loadAudioSettings(): AudioSettings {
 }
 
 export default function App() {
+  const {
+    user: firebaseUser,
+    authReady,
+    signingIn,
+    authError,
+    signIn,
+    logOut,
+    clearAuthError,
+  } = useFirebaseAuth();
+
+  // Keep game session user ID aligned with Firebase Auth UID when signed in
+  setActiveAuthUserId(firebaseUser?.uid ?? null);
   const userId = getOrCreateSessionUserId();
+
   const params = new URLSearchParams(window.location.search);
   const autoStart = params.get('autostart') === '1';
   const inviteCodeParam = params.get('join') ?? '';
@@ -93,6 +115,7 @@ export default function App() {
   });
   const [history, setHistory] = useState<GameHistoryEntry[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [cloudLeaderboard, setCloudLeaderboard] = useState<LeaderboardEntry[] | null>(null);
 
   const [snapshot, setSnapshot] = useState<ClientGameSnapshot | null>(null);
   const [reactions, setReactions] = useState<ReactionBroadcast[]>([]);
@@ -105,6 +128,7 @@ export default function App() {
 
   const prevPhaseRef = useRef<GamePhase | null>(null);
   const advanceCalledKeyRef = useRef<string | null>(null);
+  const cloudHydratedUidRef = useRef<string | null>(null);
 
   const showToast = useCallback((message: string, kind: 'error' | 'info' = 'info') => {
     setToast({ kind, message });
@@ -126,21 +150,98 @@ export default function App() {
     }
   }, [audioSettings]);
 
+  useEffect(() => {
+    if (authError) {
+      showToast(authError, 'error');
+      clearAuthError();
+    }
+  }, [authError, clearAuthError, showToast]);
+
   const refreshMeta = useCallback(async () => {
     try {
       const [profRes, lbRes] = await Promise.all([
         mafiaApi.getProfile(),
         mafiaApi.getLeaderboard(),
       ]);
-      setProfile(profRes.profile);
-      setStats(profRes.stats);
-      setHistory(profRes.history);
+      setProfile((prev) => profRes.profile ?? prev);
+      setStats((prev) =>
+        profRes.stats.games_played >= prev.games_played ? profRes.stats : prev
+      );
+      if (profRes.history.length > 0) {
+        setHistory((prev) => {
+          const seen = new Set(profRes.history.map((h) => h.game_id));
+          return [...profRes.history, ...prev.filter((h) => !seen.has(h.game_id))];
+        });
+      }
       setLeaderboard(lbRes.leaderboard);
-      return profRes.profile;
+      return {
+        profile: profRes.profile,
+        stats: profRes.stats,
+        history: profRes.history,
+      };
     } catch {
       return null;
     }
   }, []);
+
+  // Hydrate Firebase Firestore profile, stats, audio settings, and match history once authenticated
+  const firebaseUid = firebaseUser?.uid ?? null;
+  useEffect(() => {
+    if (!authReady) return;
+    if (!firebaseUser || !firebaseUid) {
+      cloudHydratedUidRef.current = null;
+      setCloudLeaderboard(null);
+      return;
+    }
+
+    let active = true;
+    const hydrate = async () => {
+      try {
+        const localMeta = await mafiaApi.getProfile().catch(() => null);
+        const cloud = await hydrateAndEnsureCloudAccount(firebaseUser, {
+          displayName: localMeta?.profile?.username ?? profile?.username ?? null,
+          avatarId: localMeta?.profile?.avatar_id ?? profile?.avatar_id ?? 0,
+          audioSettings,
+          localStats: localMeta?.stats ?? stats,
+        });
+        if (!active) return;
+
+        cloudHydratedUidRef.current = firebaseUid;
+        setProfile(cloud.profile);
+        setStats(cloud.stats);
+        setAudioSettings(cloud.audioSettings);
+        setHistory((prev) => {
+          const seen = new Set(cloud.history.map((h) => h.game_id));
+          return [...cloud.history, ...prev.filter((h) => !seen.has(h.game_id))];
+        });
+
+        // Mirror cloud alias & avatar into the active room runtime so lobbies display the synced name
+        await mafiaApi
+          .saveProfile(cloud.profile.username, cloud.profile.avatar_id)
+          .catch(() => {});
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Unable to sync with Firebase.';
+        if (msg.includes('Quota exceeded')) {
+          showToast(
+            'Daily Firestore free-tier quota exceeded. Quota resets at midnight Pacific.',
+            'error'
+          );
+        }
+      }
+    };
+
+    void hydrate();
+
+    const unsubscribeLeaderboard = subscribeCloudLeaderboard((entries) => {
+      if (active) setCloudLeaderboard(entries);
+    });
+
+    return () => {
+      active = false;
+      unsubscribeLeaderboard();
+    };
+  }, [authReady, firebaseUid]);
 
   const applySnapshot = useCallback((next: ClientGameSnapshot) => {
     setSnapshot(next);
@@ -155,7 +256,8 @@ export default function App() {
 
     const init = async () => {
       try {
-        const prof = await refreshMeta();
+        const meta = await refreshMeta();
+        const prof = meta?.profile ?? null;
         let activeRoomPresent = false;
         try {
           const activeRes = await mafiaApi.getActiveGame();
@@ -253,11 +355,19 @@ export default function App() {
             ? snapshot.my_role.team === activeGame.winner
             : false;
         audioEngine.play(won ? 'victory' : 'defeat');
-        refreshMeta();
+        void refreshMeta().then((meta) => {
+          if (firebaseUser && meta) {
+            void syncCloudMatchOutcome(
+              firebaseUser,
+              meta.history[0] ?? null,
+              meta.stats
+            ).catch(() => {});
+          }
+        });
       }
     }
     prevPhaseRef.current = currentPhase;
-  }, [activeGame?.winner, currentPhase, refreshMeta, snapshot?.my_role]);
+  }, [activeGame?.winner, currentPhase, firebaseUser, refreshMeta, snapshot?.my_role]);
 
   // Sync document.body.dataset.state for testability & shell hygiene
   useEffect(() => {
@@ -292,8 +402,34 @@ export default function App() {
   const handleCompleteOnboarding = async (username: string, avatarId: number) => {
     const res = await mafiaApi.saveProfile(username, avatarId);
     setProfile(res.profile);
+    if (firebaseUser) {
+      try {
+        await saveCloudProfile(firebaseUser, username, avatarId, audioSettings);
+      } catch {
+        // Error already logged by handleFirestoreError
+      }
+    }
     await refreshMeta();
     setView(inviteCodeParam ? 'join_room' : 'tabs');
+  };
+
+  const handleGoogleSignIn = async () => {
+    const signedInUser = await signIn();
+    if (signedInUser) {
+      showToast(`Signed in as ${signedInUser.email ?? 'Google Account'}. Cloud sync active.`);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    await logOut();
+    showToast('Signed out of Google Cloud Sync.');
+  };
+
+  const handleUpdateAudio = (next: AudioSettings) => {
+    setAudioSettings(next);
+    if (firebaseUser && cloudHydratedUidRef.current === firebaseUser.uid) {
+      void saveCloudAudioSettings(firebaseUser, next).catch(() => {});
+    }
   };
 
   const handleCreateRoom = async (preset: TimerPreset, revealRoleOnDeath: boolean) => {
@@ -378,6 +514,9 @@ export default function App() {
         initialUsername={profile?.username ?? ''}
         initialAvatarId={profile?.avatar_id ?? 0}
         onComplete={handleCompleteOnboarding}
+        onGoogleSignIn={handleGoogleSignIn}
+        signingInWithGoogle={signingIn}
+        googleEmail={firebaseUser?.email ?? null}
       />
     );
   }
@@ -698,7 +837,13 @@ export default function App() {
         )}
 
         {view === 'tabs' && activeTab === 'leaderboard' && (
-          <LeaderboardScreen entries={leaderboard} currentUserId={userId} />
+          <LeaderboardScreen
+            entries={cloudLeaderboard && cloudLeaderboard.length > 0 ? cloudLeaderboard : leaderboard}
+            currentUserId={userId}
+            isCloudSignedIn={Boolean(firebaseUser)}
+            signingIn={signingIn}
+            onGoogleSignIn={handleGoogleSignIn}
+          />
         )}
 
         {view === 'tabs' && activeTab === 'profile' && (
@@ -706,9 +851,20 @@ export default function App() {
             profile={effectiveProfile}
             stats={stats}
             history={history}
+            cloudEmail={firebaseUser?.email ?? null}
+            signingIn={signingIn}
+            onGoogleSignIn={handleGoogleSignIn}
+            onGoogleSignOut={handleGoogleSignOut}
             onSaveProfile={async (username, avatarId) => {
               const res = await mafiaApi.saveProfile(username, avatarId);
               setProfile(res.profile);
+              if (firebaseUser) {
+                try {
+                  await saveCloudProfile(firebaseUser, username, avatarId, audioSettings);
+                } catch {
+                  // Logged by handleFirestoreError
+                }
+              }
               await refreshMeta();
             }}
           />
@@ -717,7 +873,7 @@ export default function App() {
         {view === 'tabs' && activeTab === 'settings' && (
           <SettingsScreen
             audioSettings={audioSettings}
-            onUpdateAudio={setAudioSettings}
+            onUpdateAudio={handleUpdateAudio}
           />
         )}
       </main>

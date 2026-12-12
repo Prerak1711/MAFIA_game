@@ -1,5 +1,5 @@
-import type { MafiaGameEngine, InternalGame } from './gameEngine';
-import { MAX_PLAYERS } from './gameEngine';
+import type { MafiaGameEngine, InternalGame } from './gameEngine.ts';
+import { MAX_PLAYERS } from './gameEngine.ts';
 
 function randomBotSuffix(): string {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.randomUUID) {

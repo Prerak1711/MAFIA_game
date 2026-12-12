@@ -56,6 +56,27 @@
       "avatar_id": 0,
       "is_bot": false,
       "created_at": "2026-12-12T04:58:40.409Z"
+    },
+    "2f378233-b7a3-4ffa-b565-fc7facddcf96": {
+      "id": "2f378233-b7a3-4ffa-b565-fc7facddcf96",
+      "username": "Inspector Vance",
+      "avatar_id": 0,
+      "is_bot": false,
+      "created_at": "2026-12-12T05:21:36.128Z"
+    },
+    "render-smoke-user-1": {
+      "id": "render-smoke-user-1",
+      "username": "RenderBoss",
+      "avatar_id": 1,
+      "is_bot": false,
+      "created_at": "2026-12-12T05:26:31.406Z"
+    },
+    "tsx-render-test-user": {
+      "id": "tsx-render-test-user",
+      "username": "VitoCorleone",
+      "avatar_id": 0,
+      "is_bot": false,
+      "created_at": "2026-12-12T05:33:46.142Z"
     }
   },
   "stats": {
@@ -133,6 +154,33 @@
     },
     "8ad1327b-6ec7-459a-b7e6-7772e94b386e": {
       "user_id": "8ad1327b-6ec7-459a-b7e6-7772e94b386e",
+      "games_played": 0,
+      "wins": 0,
+      "wins_as_mafia": 0,
+      "wins_as_town": 0,
+      "kills": 0,
+      "correct_votes": 0
+    },
+    "2f378233-b7a3-4ffa-b565-fc7facddcf96": {
+      "user_id": "2f378233-b7a3-4ffa-b565-fc7facddcf96",
+      "games_played": 0,
+      "wins": 0,
+      "wins_as_mafia": 0,
+      "wins_as_town": 0,
+      "kills": 0,
+      "correct_votes": 0
+    },
+    "render-smoke-user-1": {
+      "user_id": "render-smoke-user-1",
+      "games_played": 0,
+      "wins": 0,
+      "wins_as_mafia": 0,
+      "wins_as_town": 0,
+      "kills": 0,
+      "correct_votes": 0
+    },
+    "tsx-render-test-user": {
+      "user_id": "tsx-render-test-user",
       "games_played": 0,
       "wins": 0,
       "wins_as_mafia": 0,

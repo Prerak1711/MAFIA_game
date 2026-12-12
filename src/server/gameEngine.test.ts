@@ -6,8 +6,8 @@ import {
   getRoleDistribution,
   generateRoomCode,
   type InternalGame,
-} from './gameEngine';
-import { MafiaError, type Role } from '../shared/types';
+} from './gameEngine.ts';
+import { MafiaError, type Role } from '../shared/types.ts';
 
 function setupLobby(engine: MafiaGameEngine, count: number) {
   const userIds: string[] = [];

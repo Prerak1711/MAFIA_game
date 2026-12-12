@@ -1,0 +1,332 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Hardened Global Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidDisplayName(val) {
+      return val is string && val.size() >= 2 && val.size() <= 20;
+    }
+
+    function isValidAvatarId(val) {
+      return val is int && val >= 0 && val <= 11;
+    }
+
+    function isValidStatInt(val) {
+      return val is int && val >= 0 && val <= 100000;
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap Helpers — No existing()/diff())
+    // =========================================================================
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'avatarId',
+          'soundEnabled',
+          'musicEnabled',
+          'hapticsEnabled',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'avatarId',
+          'soundEnabled',
+          'musicEnabled',
+          'hapticsEnabled',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && isValidDisplayName(data.displayName)
+        && isValidAvatarId(data.avatarId)
+        && data.soundEnabled is bool
+        && data.musicEnabled is bool
+        && data.hapticsEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardProfile(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'username',
+          'avatarId',
+          'isPublic',
+          'gamesPlayed',
+          'wins',
+          'winsAsMafia',
+          'winsAsTown',
+          'kills',
+          'correctVotes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'username',
+          'avatarId',
+          'isPublic',
+          'gamesPlayed',
+          'wins',
+          'winsAsMafia',
+          'winsAsTown',
+          'kills',
+          'correctVotes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidDisplayName(data.username)
+        && isValidAvatarId(data.avatarId)
+        && data.isPublic is bool
+        && data.isPublic == true
+        && isValidStatInt(data.gamesPlayed)
+        && isValidStatInt(data.wins)
+        && isValidStatInt(data.winsAsMafia)
+        && isValidStatInt(data.winsAsTown)
+        && isValidStatInt(data.kills)
+        && isValidStatInt(data.correctVotes)
+        && data.wins <= data.gamesPlayed
+        && (data.winsAsMafia + data.winsAsTown) <= data.wins
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMatchHistoryRecord(data, userId, matchId) {
+      return data.keys().hasAll([
+          'matchId',
+          'userId',
+          'role',
+          'team',
+          'winner',
+          'survived',
+          'won',
+          'daysPlayed',
+          'playerCount',
+          'status',
+          'endedAt',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'matchId',
+          'userId',
+          'role',
+          'team',
+          'winner',
+          'survived',
+          'won',
+          'daysPlayed',
+          'playerCount',
+          'status',
+          'endedAt',
+          'createdAt'
+        ])
+        && isValidId(data.matchId)
+        && data.matchId == matchId
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.role is string
+        && data.role.size() <= 20
+        && data.role in ['mafia', 'godfather', 'detective', 'doctor', 'civilian']
+        && data.team is string
+        && data.team.size() <= 10
+        && data.team in ['mafia', 'town']
+        && data.winner is string
+        && data.winner.size() <= 10
+        && data.winner in ['mafia', 'town']
+        && data.survived is bool
+        && data.won is bool
+        && data.daysPlayed is int
+        && data.daysPlayed >= 1
+        && data.daysPlayed <= 100
+        && data.playerCount is int
+        && data.playerCount >= 5
+        && data.playerCount <= 15
+        && data.status is string
+        && data.status.size() <= 20
+        && data.status == 'completed'
+        && data.endedAt is string
+        && data.endedAt.size() >= 10
+        && data.endedAt.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection 1: /users/{userId} (Private Owner-Only Account & PII)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update display alias and portrait
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarId', 'updatedAt'])
+          // Action: Update audio and haptics preferences
+          || incoming().diff(existing()).affectedKeys().hasOnly(['soundEnabled', 'musicEnabled', 'hapticsEnabled', 'updatedAt'])
+          // Action: Full profile & preferences sync
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'avatarId', 'soundEnabled', 'musicEnabled', 'hapticsEnabled', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // =======================================================================
+      // Collection 2: /users/{userId}/matchHistory/{matchId} (Master Gate)
+      // =======================================================================
+      match /matchHistory/{matchId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(matchId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        allow list: if isSignedIn()
+          && isValidId(userId)
+          && isOwner(userId)
+          && existing().userId == request.auth.uid
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(matchId)
+          && isOwner(userId)
+          && isValidMatchHistoryRecord(incoming(), userId, matchId)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId))
+          && getAfter(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+        // Terminal State Locking: Completed match history records are immutable
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // Collection 3: /leaderboard/{userId} (Public PII-Free Standings)
+    // =========================================================================
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && existing().isPublic == true;
+
+      allow list: if isSignedIn()
+        && existing().isPublic == true;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidLeaderboardProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(userId))
+        && getAfter(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidLeaderboardProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().isPublic == existing().isPublic
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().gamesPlayed >= existing().gamesPlayed
+        && incoming().wins >= existing().wins
+        && incoming().winsAsMafia >= existing().winsAsMafia
+        && incoming().winsAsTown >= existing().winsAsTown
+        && incoming().kills >= existing().kills
+        && incoming().correctVotes >= existing().correctVotes
+        && (
+          // Action: Sync alias and portrait change
+          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'avatarId', 'updatedAt'])
+          // Action: Record completed match stat increments
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'gamesPlayed',
+            'wins',
+            'winsAsMafia',
+            'winsAsTown',
+            'kills',
+            'correctVotes',
+            'updatedAt'
+          ])
+          // Action: Combined profile + stats sync
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'username',
+            'avatarId',
+            'gamesPlayed',
+            'wins',
+            'winsAsMafia',
+            'winsAsTown',
+            'kills',
+            'correctVotes',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+    }
+  }
+}

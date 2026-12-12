@@ -1,0 +1,250 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private authenticated player account, audio preferences, and isolated PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email (strictly private PII).",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player's chosen Mafia alias.",
+          "minLength": 2,
+          "maxLength": 20
+        },
+        "avatarId": {
+          "type": "integer",
+          "description": "Selected noir portrait preset index (0-11)."
+        },
+        "soundEnabled": {
+          "type": "boolean",
+          "description": "Whether synthesized sound effects are enabled."
+        },
+        "musicEnabled": {
+          "type": "boolean",
+          "description": "Whether nocturnal ambient soundscape is enabled."
+        },
+        "hapticsEnabled": {
+          "type": "boolean",
+          "description": "Whether touch haptic feedback is enabled."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account document was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "avatarId",
+        "soundEnabled",
+        "musicEnabled",
+        "hapticsEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardProfile": {
+      "title": "LeaderboardProfile",
+      "description": "Public, PII-free player profile and career Mafia standings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Public player alias shown on the leaderboard.",
+          "minLength": 2,
+          "maxLength": 20
+        },
+        "avatarId": {
+          "type": "integer",
+          "description": "Selected noir portrait preset index (0-11)."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Explicit public visibility flag enforced by list security rules."
+        },
+        "gamesPlayed": {
+          "type": "integer",
+          "description": "Total completed matches."
+        },
+        "wins": {
+          "type": "integer",
+          "description": "Total victories across all factions."
+        },
+        "winsAsMafia": {
+          "type": "integer",
+          "description": "Victories as Mafia or Godfather."
+        },
+        "winsAsTown": {
+          "type": "integer",
+          "description": "Victories as Detective, Doctor, or Civilian."
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Night eliminations participated in."
+        },
+        "correctVotes": {
+          "type": "integer",
+          "description": "Day votes cast against eliminated Mafia members."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the leaderboard profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when standings were last synced."
+        }
+      },
+      "required": [
+        "userId",
+        "username",
+        "avatarId",
+        "isPublic",
+        "gamesPlayed",
+        "wins",
+        "winsAsMafia",
+        "winsAsTown",
+        "kills",
+        "correctVotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchHistoryRecord": {
+      "title": "MatchHistoryRecord",
+      "description": "Immutable completed Mafia match outcome belonging to a player.",
+      "type": "object",
+      "properties": {
+        "matchId": {
+          "type": "string",
+          "description": "Unique completed match identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["mafia", "godfather", "detective", "doctor", "civilian"],
+          "maxLength": 20,
+          "description": "Secret role assigned to the player in this match."
+        },
+        "team": {
+          "type": "string",
+          "enum": ["mafia", "town"],
+          "maxLength": 10,
+          "description": "Faction the player belonged to."
+        },
+        "winner": {
+          "type": "string",
+          "enum": ["mafia", "town"],
+          "maxLength": 10,
+          "description": "Winning faction of the match."
+        },
+        "survived": {
+          "type": "boolean",
+          "description": "Whether the player was still alive at match end."
+        },
+        "won": {
+          "type": "boolean",
+          "description": "Whether the player's team won."
+        },
+        "daysPlayed": {
+          "type": "integer",
+          "description": "Number of in-game days elapsed (1-100)."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Number of players in the match (5-15)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed"],
+          "maxLength": 20,
+          "description": "Terminal status locking the record against modification."
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "ISO timestamp when the match ended."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the record was persisted."
+        }
+      },
+      "required": [
+        "matchId",
+        "userId",
+        "role",
+        "team",
+        "winner",
+        "survived",
+        "won",
+        "daysPlayed",
+        "playerCount",
+        "status",
+        "endedAt",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "Private owner-only user profile, email PII, and audio/haptics preferences."
+    },
+    "/users/{userId}/matchHistory/{matchId}": {
+      "schema": {
+        "$ref": "#/entities/MatchHistoryRecord"
+      },
+      "description": "Immutable completed match history records owned by the parent user."
+    },
+    "/leaderboard/{userId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardProfile"
+      },
+      "description": "Public, PII-free player leaderboard profiles and career Mafia statistics."
+    }
+  }
+}

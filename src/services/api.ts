@@ -16,8 +16,14 @@ import { getLocalRuntime } from './localRuntime';
 
 const USER_ID_KEY = 'mafia_user_id_v1';
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
+let activeAuthUserId: string | null = null;
+
+export function setActiveAuthUserId(uid: string | null): void {
+  activeAuthUserId = uid;
+}
 
 export function getOrCreateSessionUserId(): string {
+  if (activeAuthUserId) return activeAuthUserId;
   let id = localStorage.getItem(USER_ID_KEY);
   if (!id || id.length < 6) {
     id =
@@ -71,7 +77,8 @@ export async function detectTransportMode(): Promise<'remote' | 'local'> {
   probePromise = (async () => {
     try {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 3000);
+      const timeoutMs = API_BASE ? 12_000 : 3_000;
+      const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(`${API_BASE}/api/health`, {
         method: 'GET',
         signal: controller.signal,
