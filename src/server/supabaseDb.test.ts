@@ -96,7 +96,7 @@ test('getSupabaseConfig normalizes SUPABASE_URL when accidental /rest/v1 path is
   assert.equal(cfg.url, 'https://demo-project.supabase.co');
 });
 
-test('isSupabaseSchemaError detects PostgREST PGRST205 and PostgreSQL 42P01 missing-table errors', () => {
+test('isSupabaseSchemaError detects PostgREST PGRST205/PGRST204 and PostgreSQL 42P01/42703 schema errors', () => {
   assert.equal(
     isSupabaseSchemaError({
       code: 'PGRST205',
@@ -108,6 +108,20 @@ test('isSupabaseSchemaError detects PostgREST PGRST205 and PostgreSQL 42P01 miss
     isSupabaseSchemaError({
       code: '42P01',
       message: 'relation "public.users" does not exist',
+    }),
+    true
+  );
+  assert.equal(
+    isSupabaseSchemaError({
+      code: '42703',
+      message: 'column users.games_won does not exist',
+    }),
+    true
+  );
+  assert.equal(
+    isSupabaseSchemaError({
+      code: 'PGRST204',
+      message: "Could not find the 'games_won' column of 'users' in the schema cache",
     }),
     true
   );

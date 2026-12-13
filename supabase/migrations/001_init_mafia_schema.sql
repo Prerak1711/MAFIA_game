@@ -44,6 +44,26 @@ CREATE TABLE IF NOT EXISTS public.users (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Upgrade-safe column additions if an older public.users table already existed
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS username TEXT NOT NULL DEFAULT 'Operative';
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS avatar_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS games_played INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS games_won INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS games_lost INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS wins_as_mafia INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS wins_as_town INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS kills INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS correct_votes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS win_rate NUMERIC(5, 2) GENERATED ALWAYS AS (
+  CASE
+    WHEN games_played > 0 THEN ROUND((games_won::numeric / games_played::numeric) * 100.0, 2)
+    ELSE 0.00
+  END
+) STORED;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
 -- -----------------------------------------------------------------------------
 -- 2. public.matches — Completed server-authoritative matches (idempotent PK)
 -- -----------------------------------------------------------------------------
@@ -325,5 +345,8 @@ $$;
 
 REVOKE ALL ON FUNCTION public.record_completed_match(JSONB, JSONB) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.record_completed_match(JSONB, JSONB) TO service_role;
+
+-- Refresh PostgREST schema cache immediately so Render detects the schema without restart
+NOTIFY pgrst, 'reload schema';
 
 COMMIT;

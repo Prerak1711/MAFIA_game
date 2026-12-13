@@ -230,6 +230,20 @@ export function isSupabaseSchemaError(err: unknown): boolean {
 
 function logDbError(operation: string, err: unknown): void {
   const meta = extractDbErrorMeta(err);
+  if (isSupabaseSchemaError(err)) {
+    console.warn(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'warn',
+        event: 'database_schema_mismatch',
+        operation,
+        code: meta.code || undefined,
+        detail: meta.message || 'Database schema not ready',
+        action: 'Run supabase/migrations/001_init_mafia_schema.sql in Supabase SQL Editor.',
+      })
+    );
+    return;
+  }
   console.error(
     JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -318,6 +332,7 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
       },
     ];
     const missingTables: string[] = [];
+    const schemaIssues: string[] = [];
 
     try {
       for (const probe of tableProbes) {
@@ -341,9 +356,17 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
             missingTables.push(probe.table);
             continue;
           }
+          if (
+            code === '42703' ||
+            code === 'PGRST204' ||
+            (lower.includes('column') && lower.includes('does not exist'))
+          ) {
+            schemaIssues.push(`[${code || '42703'}] ${probe.table}: ${msg}`);
+            continue;
+          }
           logDbError(`verifyConnection:${probe.table}`, error);
           return {
-            ok: code === '42703' || code === 'PGRST204',
+            ok: false,
             schemaReady: false,
             provider: this.providerName,
             missingTables,
@@ -352,13 +375,20 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
         }
       }
 
-      if (missingTables.length > 0) {
+      if (missingTables.length > 0 || schemaIssues.length > 0) {
+        const parts: string[] = [];
+        if (missingTables.length > 0) {
+          parts.push(`Missing tables: ${missingTables.join(', ')}`);
+        }
+        if (schemaIssues.length > 0) {
+          parts.push(schemaIssues.join('; '));
+        }
         return {
           ok: true,
           schemaReady: false,
           provider: this.providerName,
           missingTables,
-          error: `Missing required tables: ${missingTables.join(', ')}`,
+          error: parts.join(' | ').slice(0, 260),
         };
       }
 
