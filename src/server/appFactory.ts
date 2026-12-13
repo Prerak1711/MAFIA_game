@@ -236,6 +236,29 @@ export async function createMafiaServer(
   const pendingMatchWrites = new Set<Promise<void>>();
   const persistedMatchIds = new Set<string>();
   const verifiedEmailsByUid = new Map<string, string>();
+  let lastDbHealth: { ok: boolean; schemaReady: boolean; checkedAt: number } | null = null;
+
+  if (database?.isConfigured && options.database === undefined) {
+    void database
+      .verifyConnection()
+      .then((status) => {
+        lastDbHealth = { ok: status.ok, schemaReady: status.schemaReady, checkedAt: nowFn() };
+        console.log(
+          JSON.stringify({
+            timestamp: new Date().toISOString(),
+            level: status.ok && status.schemaReady ? 'info' : 'warn',
+            event: 'database_startup_check',
+            provider: status.provider,
+            connected: status.ok,
+            schema_ready: status.schemaReady,
+            missing_tables: status.missingTables,
+          })
+        );
+      })
+      .catch(() => {
+        lastDbHealth = { ok: false, schemaReady: false, checkedAt: nowFn() };
+      });
+  }
 
   async function flushPendingPersistence(): Promise<void> {
     if (pendingMatchWrites.size === 0) return;
@@ -519,13 +542,35 @@ export async function createMafiaServer(
 
   const requireAuth = createRequireAuthMiddleware(verifyToken);
 
-  // Public health check for Render monitoring
-  app.get('/api/health', (_req, res) => {
+  // Public health check for Render monitoring (pass ?check_db=1 to probe live Supabase connectivity)
+  app.get('/api/health', async (req, res) => {
+    const forceCheck = req.query.check_db === '1' || req.query.check_db === 'true';
+    if (database?.isConfigured && forceCheck) {
+      const result = await database.verifyConnection();
+      lastDbHealth = { ok: result.ok, schemaReady: result.schemaReady, checkedAt: nowFn() };
+      res.json({
+        ok: true,
+        server_time: nowFn(),
+        voice_enabled: voiceService.isEnabled(),
+        database_configured: true,
+        database_connected: result.ok,
+        database_schema_ready: result.schemaReady,
+        ...(result.missingTables.length > 0 ? { missing_tables: result.missingTables } : {}),
+      });
+      return;
+    }
+
     res.json({
       ok: true,
       server_time: nowFn(),
       voice_enabled: voiceService.isEnabled(),
       database_configured: Boolean(database?.isConfigured),
+      ...(lastDbHealth
+        ? {
+            database_connected: lastDbHealth.ok,
+            database_schema_ready: lastDbHealth.schemaReady,
+          }
+        : {}),
     });
   });
 
@@ -578,7 +623,22 @@ export async function createMafiaServer(
       await flushPendingPersistence();
 
       if (database?.isConfigured) {
-        const bundle = await database.getUserProfileAndStats(uid);
+        let bundle = await database.getUserProfileAndStats(uid);
+        if (!bundle.profile) {
+          const candidate =
+            req.auth?.name?.trim() ||
+            req.auth?.email?.split('@')[0]?.trim() ||
+            'Operative';
+          const cleaned = candidate.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 20);
+          const safeUsername = cleaned.length >= 2 ? cleaned : 'Operative';
+          const ensuredProfile = await database.ensureUser({
+            uid,
+            email: req.auth?.email ?? null,
+            username: safeUsername,
+            avatar_id: 0,
+          });
+          bundle = { ...bundle, profile: ensuredProfile };
+        }
         if (bundle.profile) {
           const mem = engine.getProfile(uid);
           if (

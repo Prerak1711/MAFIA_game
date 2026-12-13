@@ -11,12 +11,13 @@
     "build": "vite build",
     "start": "tsx server.ts",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/server/gameEngine.test.ts src/lobby3d/seatLayout.test.ts src/roleReveal3d/revealStateMachine.test.ts"
+    "test": "tsx --test src/server/gameEngine.test.ts src/server/supabaseDb.test.ts src/server/voiceAccess.test.ts src/server/voiceSecurity.test.ts src/voice/voiceStateMachine.test.ts src/lobby3d/seatLayout.test.ts src/roleReveal3d/revealStateMachine.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
+    "@supabase/supabase-js": "^2.120.0",
     "@types/three": "^0.187.0",
     "eslint": "^10.17.0",
     "express": "^4.21.2",

@@ -128,6 +128,14 @@ CREATE POLICY "users_deny_client_access"
   USING (FALSE)
   WITH CHECK (FALSE);
 
+DROP POLICY IF EXISTS "users_service_role_full_access" ON public.users;
+CREATE POLICY "users_service_role_full_access"
+  ON public.users
+  FOR ALL
+  TO service_role
+  USING (TRUE)
+  WITH CHECK (TRUE);
+
 DROP POLICY IF EXISTS "matches_deny_client_access" ON public.matches;
 CREATE POLICY "matches_deny_client_access"
   ON public.matches
@@ -136,6 +144,14 @@ CREATE POLICY "matches_deny_client_access"
   USING (FALSE)
   WITH CHECK (FALSE);
 
+DROP POLICY IF EXISTS "matches_service_role_full_access" ON public.matches;
+CREATE POLICY "matches_service_role_full_access"
+  ON public.matches
+  FOR ALL
+  TO service_role
+  USING (TRUE)
+  WITH CHECK (TRUE);
+
 DROP POLICY IF EXISTS "match_players_deny_client_access" ON public.match_players;
 CREATE POLICY "match_players_deny_client_access"
   ON public.match_players
@@ -143,6 +159,14 @@ CREATE POLICY "match_players_deny_client_access"
   TO anon, authenticated
   USING (FALSE)
   WITH CHECK (FALSE);
+
+DROP POLICY IF EXISTS "match_players_service_role_full_access" ON public.match_players;
+CREATE POLICY "match_players_service_role_full_access"
+  ON public.match_players
+  FOR ALL
+  TO service_role
+  USING (TRUE)
+  WITH CHECK (TRUE);
 
 -- -----------------------------------------------------------------------------
 -- 6. Atomic, Idempotent Match Completion RPC

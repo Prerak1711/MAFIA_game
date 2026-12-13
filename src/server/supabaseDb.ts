@@ -53,9 +53,18 @@ export interface MatchPersistenceResult {
   playersRecorded: number;
 }
 
+export interface DatabaseHealthResult {
+  ok: boolean;
+  schemaReady: boolean;
+  provider: string;
+  missingTables: string[];
+  error?: string;
+}
+
 export interface PersistentDatabaseRepository {
   readonly isConfigured: boolean;
   readonly providerName: string;
+  verifyConnection(): Promise<DatabaseHealthResult>;
   ensureUser(input: {
     uid: string;
     email: string | null;
@@ -234,6 +243,68 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
         detectSessionInUrl: false,
       },
     });
+  }
+
+  async verifyConnection(): Promise<DatabaseHealthResult> {
+    const requiredTables = ['users', 'matches', 'match_players'] as const;
+    const missingTables: string[] = [];
+
+    try {
+      for (const table of requiredTables) {
+        const { error } = await this.client
+          .from(table)
+          .select('id', { head: true, count: 'exact' })
+          .limit(1);
+
+        if (error) {
+          const code = (error as { code?: string }).code ?? '';
+          const msg = error.message ?? '';
+          if (
+            code === '42P01' ||
+            code === 'PGRST205' ||
+            msg.toLowerCase().includes('could not find the table') ||
+            msg.toLowerCase().includes('does not exist')
+          ) {
+            missingTables.push(table);
+            continue;
+          }
+          logDbError(`verifyConnection:${table}`, error);
+          return {
+            ok: false,
+            schemaReady: false,
+            provider: this.providerName,
+            missingTables,
+            error: 'Unable to connect to Supabase PostgreSQL.',
+          };
+        }
+      }
+
+      if (missingTables.length > 0) {
+        return {
+          ok: true,
+          schemaReady: false,
+          provider: this.providerName,
+          missingTables,
+          error: `Missing required tables: ${missingTables.join(', ')}`,
+        };
+      }
+
+      return {
+        ok: true,
+        schemaReady: true,
+        provider: this.providerName,
+        missingTables: [],
+      };
+    } catch (err) {
+      logDbError('verifyConnection', err);
+      return {
+        ok: false,
+        schemaReady: false,
+        provider: this.providerName,
+        missingTables,
+        error: 'Database connection check failed.',
+      };
+    }
   }
 
   async ensureUser(input: {
@@ -521,6 +592,15 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
 export class InMemorySqlModelRepository implements PersistentDatabaseRepository {
   readonly isConfigured = true;
   readonly providerName = 'in_memory_sql_model';
+
+  async verifyConnection(): Promise<DatabaseHealthResult> {
+    return {
+      ok: true,
+      schemaReady: true,
+      provider: this.providerName,
+      missingTables: [],
+    };
+  }
 
   readonly usersTable = new Map<
     string,
