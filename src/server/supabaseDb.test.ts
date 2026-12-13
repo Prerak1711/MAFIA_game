@@ -6,7 +6,9 @@ import { AuthVerificationError, type TokenVerifier } from './firebaseAdmin.ts';
 import {
   getSupabaseConfig,
   InMemorySqlModelRepository,
+  isSupabaseSchemaError,
   type CompletedMatchPayload,
+  type PersistentDatabaseRepository,
 } from './supabaseDb.ts';
 
 const TEST_USERS = {
@@ -82,6 +84,40 @@ test('getSupabaseConfig rejects browser publishable keys (sb_publishable_*)', ()
   });
 
   assert.equal(cfg, null);
+});
+
+test('getSupabaseConfig normalizes SUPABASE_URL when accidental /rest/v1 path is appended', () => {
+  const cfg = getSupabaseConfig({
+    SUPABASE_URL: 'https://demo-project.supabase.co/rest/v1/',
+    SUPABASE_SECRET_KEY: 'sb_secret_test_key_norm',
+  });
+
+  assert.ok(cfg);
+  assert.equal(cfg.url, 'https://demo-project.supabase.co');
+});
+
+test('isSupabaseSchemaError detects PostgREST PGRST205 and PostgreSQL 42P01 missing-table errors', () => {
+  assert.equal(
+    isSupabaseSchemaError({
+      code: 'PGRST205',
+      message: "Could not find the table 'public.users' in the schema cache",
+    }),
+    true
+  );
+  assert.equal(
+    isSupabaseSchemaError({
+      code: '42P01',
+      message: 'relation "public.users" does not exist',
+    }),
+    true
+  );
+  assert.equal(
+    isSupabaseSchemaError({
+      code: 'PGRST125',
+      message: 'Invalid path specified in request URL',
+    }),
+    false
+  );
 });
 
 test('End-to-end DB integration: Google login persistence, match stats, server restart survival, exact-once idempotency, and PII isolation', async () => {
@@ -356,5 +392,104 @@ test('Game engine finishGame automatically persists match outcome via onMatchCom
     assert.equal(data.history.length, 1);
   } finally {
     await s2.instance.close();
+  }
+});
+
+test('API routes return HTTP 200 gracefully (not 500) when Supabase tables have not been migrated yet', async () => {
+  const missingTableError = Object.assign(
+    new Error("Could not find the table 'public.users' in the schema cache"),
+    { code: 'PGRST205' }
+  );
+
+  const missingSchemaRepo: PersistentDatabaseRepository = {
+    isConfigured: true,
+    providerName: 'supabase',
+    async verifyConnection() {
+      return {
+        ok: true,
+        schemaReady: false,
+        provider: 'supabase',
+        missingTables: ['users', 'matches', 'match_players'],
+        error: 'Missing tables: users, matches, match_players.',
+      };
+    },
+    async ensureUser() {
+      throw missingTableError;
+    },
+    async upsertUserProfile() {
+      throw missingTableError;
+    },
+    async getUserProfileAndStats() {
+      throw missingTableError;
+    },
+    async recordCompletedMatch() {
+      throw missingTableError;
+    },
+    async getLeaderboard() {
+      throw missingTableError;
+    },
+  };
+
+  const instance = await createMafiaServer({
+    isProduction: false,
+    mountFrontend: false,
+    verifyToken: mockVerifyToken,
+    database: missingSchemaRepo,
+    enableTimers: false,
+  });
+  await new Promise<void>((resolve) => instance.server.listen(0, '127.0.0.1', resolve));
+  const addr = instance.server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. /api/health?check_db=1 reports connected=true, schema_ready=false, and missing tables
+    const healthRes = await fetch(`${baseUrl}/api/health?check_db=1`);
+    assert.equal(healthRes.status, 200);
+    const health = (await healthRes.json()) as {
+      ok: boolean;
+      database_connected: boolean;
+      database_schema_ready: boolean;
+      missing_tables?: string[];
+    };
+    assert.equal(health.ok, true);
+    assert.equal(health.database_connected, true);
+    assert.equal(health.database_schema_ready, false);
+    assert.deepEqual(health.missing_tables, ['users', 'matches', 'match_players']);
+
+    // 2. GET /api/leaderboard returns 200 with empty array instead of 500
+    const lbRes = await fetch(`${baseUrl}/api/leaderboard`);
+    assert.equal(lbRes.status, 200);
+    const lb = (await lbRes.json()) as { leaderboard: unknown[] };
+    assert.deepEqual(lb.leaderboard, []);
+
+    // 3. GET /api/profile returns 200 with fallback profile instead of 500
+    const getProfileRes = await fetch(`${baseUrl}/api/profile`, {
+      headers: { Authorization: 'Bearer token-alice' },
+    });
+    assert.equal(getProfileRes.status, 200);
+    const getProfile = (await getProfileRes.json()) as {
+      profile: { id: string; username: string };
+      stats: { games_played: number; wins: number; losses: number; win_rate: number };
+    };
+    assert.equal(getProfile.profile.id, TEST_USERS.alice.uid);
+    assert.equal(getProfile.stats.games_played, 0);
+
+    // 4. POST /api/profile returns 200 and updates fallback profile cleanly instead of 500
+    const postProfileRes = await fetch(`${baseUrl}/api/profile`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer token-alice',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ username: 'Detective Alice', avatar_id: 2 }),
+    });
+    assert.equal(postProfileRes.status, 200);
+    const postProfile = (await postProfileRes.json()) as {
+      profile: { id: string; username: string; avatar_id: number };
+    };
+    assert.equal(postProfile.profile.username, 'Detective Alice');
+    assert.equal(postProfile.profile.avatar_id, 2);
+  } finally {
+    await instance.close();
   }
 });

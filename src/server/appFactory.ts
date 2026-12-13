@@ -13,6 +13,7 @@ import {
 import { BotOrchestrator } from './botOrchestrator.ts';
 import {
   createSupabaseRepositoryFromEnv,
+  isSupabaseSchemaError,
   type PersistentDatabaseRepository,
 } from './supabaseDb.ts';
 import { getLiveKitConfig } from './voiceConfig.ts';
@@ -236,28 +237,98 @@ export async function createMafiaServer(
   const pendingMatchWrites = new Set<Promise<void>>();
   const persistedMatchIds = new Set<string>();
   const verifiedEmailsByUid = new Map<string, string>();
-  let lastDbHealth: { ok: boolean; schemaReady: boolean; checkedAt: number } | null = null;
+  let lastDbHealth: {
+    ok: boolean;
+    schemaReady: boolean;
+    missingTables: string[];
+    error?: string;
+    checkedAt: number;
+  } | null = null;
+  const DB_RECHECK_INTERVAL_MS = 15_000;
+
+  async function refreshDbHealth(force = false): Promise<{
+    ok: boolean;
+    schemaReady: boolean;
+    missingTables: string[];
+    error?: string;
+  } | null> {
+    if (!database?.isConfigured) return null;
+    if (
+      !force &&
+      lastDbHealth &&
+      (lastDbHealth.schemaReady || nowFn() - lastDbHealth.checkedAt < DB_RECHECK_INTERVAL_MS)
+    ) {
+      return lastDbHealth;
+    }
+    try {
+      const status = await database.verifyConnection();
+      lastDbHealth = {
+        ok: status.ok,
+        schemaReady: status.schemaReady,
+        missingTables: status.missingTables,
+        error: status.error,
+        checkedAt: nowFn(),
+      };
+      return lastDbHealth;
+    } catch {
+      lastDbHealth = {
+        ok: false,
+        schemaReady: false,
+        missingTables: [],
+        error: 'Database connection check failed.',
+        checkedAt: nowFn(),
+      };
+      return lastDbHealth;
+    }
+  }
+
+  async function isDatabaseReadyForRequests(): Promise<boolean> {
+    if (!database?.isConfigured) return false;
+    if (options.database !== undefined) {
+      // Custom injected test repositories are immediately ready unless explicitly marked otherwise
+      return lastDbHealth ? lastDbHealth.schemaReady : true;
+    }
+    const status = await refreshDbHealth(false);
+    return Boolean(status?.ok && status?.schemaReady);
+  }
+
+  function markSchemaUnavailable(context: string, err: unknown): void {
+    lastDbHealth = {
+      ok: true,
+      schemaReady: false,
+      missingTables: lastDbHealth?.missingTables ?? ['users', 'matches', 'match_players'],
+      error:
+        'Supabase tables are missing. Run supabase/migrations/001_init_mafia_schema.sql in Supabase SQL Editor.',
+      checkedAt: nowFn(),
+    };
+    console.warn(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level: 'warn',
+        event: 'supabase_schema_unavailable_fallback',
+        context,
+        detail: err instanceof Error ? err.message : 'Schema not ready',
+        action: 'Run supabase/migrations/001_init_mafia_schema.sql in Supabase SQL Editor.',
+      })
+    );
+  }
 
   if (database?.isConfigured && options.database === undefined) {
-    void database
-      .verifyConnection()
-      .then((status) => {
-        lastDbHealth = { ok: status.ok, schemaReady: status.schemaReady, checkedAt: nowFn() };
-        console.log(
-          JSON.stringify({
-            timestamp: new Date().toISOString(),
-            level: status.ok && status.schemaReady ? 'info' : 'warn',
-            event: 'database_startup_check',
-            provider: status.provider,
-            connected: status.ok,
-            schema_ready: status.schemaReady,
-            missing_tables: status.missingTables,
-          })
-        );
-      })
-      .catch(() => {
-        lastDbHealth = { ok: false, schemaReady: false, checkedAt: nowFn() };
-      });
+    void refreshDbHealth(true).then((status) => {
+      if (!status) return;
+      console.log(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          level: status.ok && status.schemaReady ? 'info' : 'warn',
+          event: 'database_startup_check',
+          provider: database.providerName,
+          connected: status.ok,
+          schema_ready: status.schemaReady,
+          missing_tables: status.missingTables,
+          ...(status.error ? { detail: status.error } : {}),
+        })
+      );
+    });
   }
 
   async function flushPendingPersistence(): Promise<void> {
@@ -271,26 +342,34 @@ export async function createMafiaServer(
     if (persistedMatchIds.has(event.match_id)) return;
     persistedMatchIds.add(event.match_id);
 
-    const job = database
-      .recordCompletedMatch({
-        ...event,
-        players: event.players.map((p) => ({
-          ...p,
-          email: verifiedEmailsByUid.get(p.user_id) ?? null,
-        })),
-      })
-      .then(() => undefined)
-      .catch((err) => {
+    const job = (async () => {
+      if (!(await isDatabaseReadyForRequests())) {
+        persistedMatchIds.delete(event.match_id);
+        return;
+      }
+      try {
+        await database.recordCompletedMatch({
+          ...event,
+          players: event.players.map((p) => ({
+            ...p,
+            email: verifiedEmailsByUid.get(p.user_id) ?? null,
+          })),
+        });
+      } catch (err) {
         // Release in-memory deduplication lock only on transient failure so retry is possible
         persistedMatchIds.delete(event.match_id);
+        if (isSupabaseSchemaError(err)) {
+          markSchemaUnavailable('handleMatchCompleted', err);
+          return;
+        }
         logServerError({
           event: 'match_persistence_failed',
           err,
         });
-      })
-      .finally(() => {
-        pendingMatchWrites.delete(job);
-      });
+      }
+    })().finally(() => {
+      pendingMatchWrites.delete(job);
+    });
 
     pendingMatchWrites.add(job);
   }
@@ -414,22 +493,30 @@ export async function createMafiaServer(
     const cleaned = candidate.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 20);
     const safeUsername = cleaned.length >= 2 ? cleaned : 'Operative';
 
-    if (database?.isConfigured) {
-      const dbProfile = await database.ensureUser({
-        uid,
-        email: verifiedEmail,
-        username: engine.getProfile(uid)?.username ?? safeUsername,
-        avatar_id: engine.getProfile(uid)?.avatar_id ?? 0,
-      });
-      const currentMem = engine.getProfile(uid);
-      if (
-        !currentMem ||
-        currentMem.username !== dbProfile.username ||
-        currentMem.avatar_id !== dbProfile.avatar_id
-      ) {
-        engine.upsertProfile(uid, dbProfile.username, dbProfile.avatar_id);
+    if (await isDatabaseReadyForRequests()) {
+      try {
+        const dbProfile = await database!.ensureUser({
+          uid,
+          email: verifiedEmail,
+          username: engine.getProfile(uid)?.username ?? safeUsername,
+          avatar_id: engine.getProfile(uid)?.avatar_id ?? 0,
+        });
+        const currentMem = engine.getProfile(uid);
+        if (
+          !currentMem ||
+          currentMem.username !== dbProfile.username ||
+          currentMem.avatar_id !== dbProfile.avatar_id
+        ) {
+          engine.upsertProfile(uid, dbProfile.username, dbProfile.avatar_id);
+        }
+        return uid;
+      } catch (err) {
+        if (isSupabaseSchemaError(err)) {
+          markSchemaUnavailable('ensureAuthenticatedProfile', err);
+        } else {
+          throw err;
+        }
       }
-      return uid;
     }
 
     if (!engine.getProfile(uid)) {
@@ -546,16 +633,18 @@ export async function createMafiaServer(
   app.get('/api/health', async (req, res) => {
     const forceCheck = req.query.check_db === '1' || req.query.check_db === 'true';
     if (database?.isConfigured && forceCheck) {
-      const result = await database.verifyConnection();
-      lastDbHealth = { ok: result.ok, schemaReady: result.schemaReady, checkedAt: nowFn() };
+      const result = await refreshDbHealth(true);
       res.json({
         ok: true,
         server_time: nowFn(),
         voice_enabled: voiceService.isEnabled(),
         database_configured: true,
-        database_connected: result.ok,
-        database_schema_ready: result.schemaReady,
-        ...(result.missingTables.length > 0 ? { missing_tables: result.missingTables } : {}),
+        database_connected: Boolean(result?.ok),
+        database_schema_ready: Boolean(result?.schemaReady),
+        ...(result?.missingTables && result.missingTables.length > 0
+          ? { missing_tables: result.missingTables }
+          : {}),
+        ...(result?.error ? { database_issue: result.error } : {}),
       });
       return;
     }
@@ -569,6 +658,9 @@ export async function createMafiaServer(
         ? {
             database_connected: lastDbHealth.ok,
             database_schema_ready: lastDbHealth.schemaReady,
+            ...(lastDbHealth.missingTables.length > 0
+              ? { missing_tables: lastDbHealth.missingTables }
+              : {}),
           }
         : {}),
     });
@@ -578,10 +670,18 @@ export async function createMafiaServer(
   app.get('/api/leaderboard', rateLimiter.middleware('publicRead'), async (req, res) => {
     try {
       await flushPendingPersistence();
-      if (database?.isConfigured) {
-        const leaderboard = await database.getLeaderboard(50);
-        res.json({ leaderboard });
-        return;
+      if (await isDatabaseReadyForRequests()) {
+        try {
+          const leaderboard = await database!.getLeaderboard(50);
+          res.json({ leaderboard });
+          return;
+        } catch (err) {
+          if (isSupabaseSchemaError(err)) {
+            markSchemaUnavailable('GET /api/leaderboard', err);
+          } else {
+            throw err;
+          }
+        }
       }
       res.json({ leaderboard: engine.getLeaderboard(50) });
     } catch (err) {
@@ -601,13 +701,21 @@ export async function createMafiaServer(
       const avatarId = validateAvatarId(body.avatar_id);
 
       let profile = engine.upsertProfile(uid, username, avatarId);
-      if (database?.isConfigured) {
-        profile = await database.upsertUserProfile({
-          uid,
-          email: verifiedEmail,
-          username: profile.username,
-          avatar_id: profile.avatar_id,
-        });
+      if (await isDatabaseReadyForRequests()) {
+        try {
+          profile = await database!.upsertUserProfile({
+            uid,
+            email: verifiedEmail,
+            username: profile.username,
+            avatar_id: profile.avatar_id,
+          });
+        } catch (err) {
+          if (isSupabaseSchemaError(err)) {
+            markSchemaUnavailable('POST /api/profile', err);
+          } else {
+            throw err;
+          }
+        }
       }
       res.json({ profile });
     } catch (err) {
@@ -622,38 +730,55 @@ export async function createMafiaServer(
 
       await flushPendingPersistence();
 
-      if (database?.isConfigured) {
-        let bundle = await database.getUserProfileAndStats(uid);
-        if (!bundle.profile) {
-          const candidate =
-            req.auth?.name?.trim() ||
-            req.auth?.email?.split('@')[0]?.trim() ||
-            'Operative';
-          const cleaned = candidate.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 20);
-          const safeUsername = cleaned.length >= 2 ? cleaned : 'Operative';
-          const ensuredProfile = await database.ensureUser({
-            uid,
-            email: req.auth?.email ?? null,
-            username: safeUsername,
-            avatar_id: 0,
-          });
-          bundle = { ...bundle, profile: ensuredProfile };
-        }
-        if (bundle.profile) {
-          const mem = engine.getProfile(uid);
-          if (
-            !mem ||
-            mem.username !== bundle.profile.username ||
-            mem.avatar_id !== bundle.profile.avatar_id
-          ) {
-            engine.upsertProfile(uid, bundle.profile.username, bundle.profile.avatar_id);
+      if (await isDatabaseReadyForRequests()) {
+        try {
+          let bundle = await database!.getUserProfileAndStats(uid);
+          if (!bundle.profile) {
+            const candidate =
+              req.auth?.name?.trim() ||
+              req.auth?.email?.split('@')[0]?.trim() ||
+              'Operative';
+            const cleaned = candidate.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 20);
+            const safeUsername = cleaned.length >= 2 ? cleaned : 'Operative';
+            const ensuredProfile = await database!.ensureUser({
+              uid,
+              email: req.auth?.email ?? null,
+              username: safeUsername,
+              avatar_id: 0,
+            });
+            bundle = { ...bundle, profile: ensuredProfile };
+          }
+          if (bundle.profile) {
+            const mem = engine.getProfile(uid);
+            if (
+              !mem ||
+              mem.username !== bundle.profile.username ||
+              mem.avatar_id !== bundle.profile.avatar_id
+            ) {
+              engine.upsertProfile(uid, bundle.profile.username, bundle.profile.avatar_id);
+            }
+          }
+          res.json(bundle);
+          return;
+        } catch (err) {
+          if (isSupabaseSchemaError(err)) {
+            markSchemaUnavailable('GET /api/profile', err);
+          } else {
+            throw err;
           }
         }
-        res.json(bundle);
-        return;
       }
 
-      const profile = engine.getProfile(uid);
+      let profile = engine.getProfile(uid);
+      if (!profile) {
+        const candidate =
+          req.auth?.name?.trim() ||
+          req.auth?.email?.split('@')[0]?.trim() ||
+          'Operative';
+        const cleaned = candidate.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 20);
+        const safeUsername = cleaned.length >= 2 ? cleaned : 'Operative';
+        profile = engine.upsertProfile(uid, safeUsername, 0);
+      }
       const stats = engine.getPlayerStats(uid);
       const history = engine.getPlayerHistory(uid);
       res.json({ profile, stats, history });

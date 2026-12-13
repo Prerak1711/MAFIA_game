@@ -132,11 +132,26 @@ export function getSupabaseConfig(
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return null;
     }
+
+    // Supabase project URLs must be the base origin (https://<project-ref>.supabase.co).
+    // Pasting a REST endpoint like https://<ref>.supabase.co/rest/v1 causes PostgREST PGRST125.
+    let normalizedUrl: string;
+    if (
+      parsed.hostname.endsWith('.supabase.co') ||
+      parsed.hostname.endsWith('.supabase.in')
+    ) {
+      normalizedUrl = parsed.origin;
+    } else {
+      normalizedUrl = `${parsed.origin}${parsed.pathname}`
+        .replace(/\/(rest|auth|storage|realtime|functions|graphql)\/v\d+.*$/i, '')
+        .replace(/\/+$/, '');
+    }
+
     const keyType: SupabaseConfig['keyType'] = secretKey.startsWith('sb_secret_')
       ? 'secret'
       : 'legacy_service_role';
     return {
-      url: url.replace(/\/+$/, ''),
+      url: normalizedUrl,
       secretKey,
       keyType,
     };
@@ -175,14 +190,55 @@ function clampAvatar(raw: number): number {
   return Math.max(0, Math.min(11, n));
 }
 
+function extractDbErrorMeta(err: unknown): { code: string; message: string; hint: string } {
+  const raw =
+    err && typeof err === 'object' && 'cause' in err && (err as { cause?: unknown }).cause
+      ? (err as { cause: unknown }).cause
+      : err;
+  if (raw && typeof raw === 'object') {
+    const rec = raw as { code?: unknown; message?: unknown; hint?: unknown };
+    return {
+      code: typeof rec.code === 'string' ? rec.code : '',
+      message: typeof rec.message === 'string' ? rec.message : '',
+      hint: typeof rec.hint === 'string' ? rec.hint : '',
+    };
+  }
+  return {
+    code: '',
+    message: err instanceof Error ? err.message : 'Database request failed',
+    hint: '',
+  };
+}
+
+/**
+ * Returns true when a Supabase/PostgREST error indicates missing tables or columns
+ * (e.g. migration 001_init_mafia_schema.sql has not yet been executed in Supabase).
+ */
+export function isSupabaseSchemaError(err: unknown): boolean {
+  const { code, message } = extractDbErrorMeta(err);
+  if (code === '42P01' || code === '42703' || code === 'PGRST205' || code === 'PGRST204') {
+    return true;
+  }
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('could not find the table') ||
+    lower.includes('schema cache') ||
+    (lower.includes('relation') && lower.includes('does not exist')) ||
+    (lower.includes('column') && lower.includes('does not exist'))
+  );
+}
+
 function logDbError(operation: string, err: unknown): void {
+  const meta = extractDbErrorMeta(err);
   console.error(
     JSON.stringify({
       timestamp: new Date().toISOString(),
       level: 'error',
       event: 'database_operation_failed',
       operation,
-      detail: err instanceof Error ? err.message : 'Database request failed',
+      code: meta.code || undefined,
+      detail: meta.message || 'Database request failed',
+      hint: meta.hint || undefined,
     })
   );
 }
@@ -246,35 +302,52 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
   }
 
   async verifyConnection(): Promise<DatabaseHealthResult> {
-    const requiredTables = ['users', 'matches', 'match_players'] as const;
+    const tableProbes: Array<{ table: string; columns: string }> = [
+      {
+        table: 'users',
+        columns:
+          'id, email, username, avatar_id, games_played, games_won, games_lost, wins_as_mafia, wins_as_town, kills, correct_votes, win_rate, created_at',
+      },
+      {
+        table: 'matches',
+        columns: 'id, room_id, room_code, winner_team, days_played, player_count, ended_at',
+      },
+      {
+        table: 'match_players',
+        columns: 'id, match_id, user_id, role, team, survived, won, created_at',
+      },
+    ];
     const missingTables: string[] = [];
 
     try {
-      for (const table of requiredTables) {
+      for (const probe of tableProbes) {
         const { error } = await this.client
-          .from(table)
-          .select('id', { head: true, count: 'exact' })
+          .from(probe.table)
+          .select(probe.columns)
           .limit(1);
 
         if (error) {
           const code = (error as { code?: string }).code ?? '';
           const msg = error.message ?? '';
+          const details = (error as { details?: string }).details ?? '';
+          const hint = (error as { hint?: string }).hint ?? '';
+          const lower = msg.toLowerCase();
           if (
             code === '42P01' ||
             code === 'PGRST205' ||
-            msg.toLowerCase().includes('could not find the table') ||
-            msg.toLowerCase().includes('does not exist')
+            lower.includes('could not find the table') ||
+            (lower.includes('relation') && lower.includes('does not exist'))
           ) {
-            missingTables.push(table);
+            missingTables.push(probe.table);
             continue;
           }
-          logDbError(`verifyConnection:${table}`, error);
+          logDbError(`verifyConnection:${probe.table}`, error);
           return {
-            ok: false,
+            ok: code === '42703' || code === 'PGRST204',
             schemaReady: false,
             provider: this.providerName,
             missingTables,
-            error: 'Unable to connect to Supabase PostgreSQL.',
+            error: `[${code || 'DB_ERROR'}] ${probe.table}: ${msg}${details ? ` (${details})` : ''}${hint ? ` [hint: ${hint}]` : ''}`.slice(0, 260),
           };
         }
       }

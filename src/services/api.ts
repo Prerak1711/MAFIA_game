@@ -94,7 +94,7 @@ export function isBackendDatabaseConfigured(): boolean {
 async function probeHealthEndpoint(
   base: string,
   timeoutMs: number
-): Promise<{ ok: boolean; databaseConfigured: boolean }> {
+): Promise<{ ok: boolean; databaseReady: boolean }> {
   try {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -103,47 +103,70 @@ async function probeHealthEndpoint(
       signal: controller.signal,
     });
     window.clearTimeout(timeout);
-    if (!res.ok) return { ok: false, databaseConfigured: false };
+    if (!res.ok) return { ok: false, databaseReady: false };
     const contentType = res.headers.get('content-type') ?? '';
-    if (!contentType.includes('application/json')) return { ok: false, databaseConfigured: false };
+    if (!contentType.includes('application/json')) return { ok: false, databaseReady: false };
     const json = (await res.json().catch(() => null)) as {
       ok?: boolean;
       database_configured?: boolean;
+      database_schema_ready?: boolean;
     } | null;
     return {
       ok: json?.ok === true,
-      databaseConfigured: json?.database_configured === true,
+      databaseReady:
+        json?.database_configured === true && json?.database_schema_ready !== false,
     };
   } catch {
-    return { ok: false, databaseConfigured: false };
+    return { ok: false, databaseReady: false };
+  }
+}
+
+function shouldPreferSameOriginApi(): boolean {
+  if (!API_BASE) return true;
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.run.app')
+  ) {
+    return true;
+  }
+  try {
+    return new URL(API_BASE).origin === window.location.origin;
+  } catch {
+    return false;
   }
 }
 
 /**
- * Checks once whether a live Express + WebSocket backend is mounted on same-origin
- * (e.g. AI Studio preview / local full-stack dev) or at VITE_API_BASE_URL (e.g. Vercel -> Render).
- * Falls back cleanly to the isomorphic LocalMafiaRuntime on static hosts without a backend.
+ * Resolves the authoritative Express + WebSocket backend URL once:
+ * - On Vercel (or any static frontend host with VITE_API_BASE_URL set), probes Render directly
+ *   without issuing a spurious 404 request to Vercel's `/api/health`.
+ * - On co-hosted dev/preview servers (localhost, AI Studio *.run.app), prefers same-origin `/api/health`.
+ * - Falls back cleanly to the isomorphic LocalMafiaRuntime if no backend is reachable.
  */
 export async function detectTransportMode(): Promise<'remote' | 'local'> {
   if (transportMode !== 'unknown') return transportMode;
   if (probePromise) return probePromise;
 
   probePromise = (async () => {
-    // 1. Prefer co-hosted same-origin Express backend when present (zero CORS, uses local server env)
-    const sameOrigin = await probeHealthEndpoint('', 2_500);
-    if (sameOrigin.ok) {
-      resolvedApiBase = '';
-      backendDatabaseConfigured = sameOrigin.databaseConfigured;
-      transportMode = 'remote';
-      return 'remote';
+    if (shouldPreferSameOriginApi()) {
+      const sameOrigin = await probeHealthEndpoint('', 2_500);
+      if (sameOrigin.ok) {
+        resolvedApiBase = '';
+        backendDatabaseConfigured = sameOrigin.databaseReady;
+        transportMode = 'remote';
+        return 'remote';
+      }
     }
 
-    // 2. Otherwise use configured remote API base (e.g. Vercel frontend -> Render backend)
     if (API_BASE) {
       const remote = await probeHealthEndpoint(API_BASE, 12_000);
       if (remote.ok) {
         resolvedApiBase = API_BASE;
-        backendDatabaseConfigured = remote.databaseConfigured;
+        backendDatabaseConfigured = remote.databaseReady;
         transportMode = 'remote';
         return 'remote';
       }
