@@ -3,6 +3,7 @@ import {
   type ChatChannel,
   type GamePhase,
   type NightActionKind,
+  type RoleConfig,
   type RoomMember,
   type TimerPreset,
 } from '../shared/types.ts';
@@ -85,6 +86,30 @@ export function validateBooleanOptional(raw: unknown, fieldName: string): boolea
     throw new MafiaError('INVALID_TARGET', `${fieldName} must be a boolean.`);
   }
   return raw;
+}
+
+export function validateRoleConfigInput(raw: unknown): RoleConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    throw new MafiaError('INVALID_ROLE_CONFIG', 'Role configuration must be an object.');
+  }
+  const mafia = Number(raw.mafia);
+  const doctor = Number(raw.doctor);
+  const detective = Number(raw.detective);
+  if (
+    !Number.isInteger(mafia) ||
+    !Number.isInteger(doctor) ||
+    !Number.isInteger(detective)
+  ) {
+    throw new MafiaError(
+      'INVALID_ROLE_CONFIG',
+      'Mafia, Doctor, and Detective counts must be whole numbers.',
+    );
+  }
+  if (mafia < 0 || doctor < 0 || detective < 0) {
+    throw new MafiaError('INVALID_ROLE_CONFIG', 'Role counts cannot be negative.');
+  }
+  return { mafia, doctor, detective };
 }
 
 export function validateBotCount(raw: unknown): number {

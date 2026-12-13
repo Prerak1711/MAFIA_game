@@ -92,7 +92,7 @@ test('Detective excludes self and uses Case Dossier drawer', () => {
   assert.equal(options.find((o) => o.player.user_id === 'u-1')?.eligible, true);
 });
 
-test('Doctor enforces self_protect_used and last_protected_id constraints accurately', () => {
+test('Doctor strictly forbids self-protection and enforces last_protected_id constraint', () => {
   const snap = makeSnapshot({
     my_role: {
       game_id: 'g-1',
@@ -101,7 +101,7 @@ test('Doctor enforces self_protect_used and last_protected_id constraints accura
       team: 'town',
       teammates: [],
       doctor_constraints: {
-        self_protect_used: true,
+        can_self_protect: false,
         last_protected_id: 'u-5',
       },
     },
@@ -109,13 +109,13 @@ test('Doctor enforces self_protect_used and last_protected_id constraints accura
 
   const options = evaluateNightTargets(snap, 'u-4');
   assert.equal(options.find((o) => o.player.user_id === 'u-4')?.eligible, false);
-  assert.equal(options.find((o) => o.player.user_id === 'u-4')?.disabledReason, 'Self-protect already used');
+  assert.equal(options.find((o) => o.player.user_id === 'u-4')?.disabledReason, 'Cannot protect yourself');
   assert.equal(options.find((o) => o.player.user_id === 'u-5')?.eligible, false);
   assert.equal(options.find((o) => o.player.user_id === 'u-5')?.disabledReason, 'Protected last night');
   assert.equal(options.find((o) => o.player.user_id === 'u-3')?.eligible, true);
 
   const hint = buildDoctorRuleHint(snap);
-  assert.ok(hint?.includes('Self-protection used'));
+  assert.ok(hint?.includes('Cannot protect yourself'));
   assert.ok(hint?.includes('Clara'));
 });
 

@@ -18,6 +18,7 @@ import {
   type PrivateInvestigationResult,
   type Profile,
   type Role,
+  type RoleConfig,
   type Room,
   type RoomMember,
   type RoomSettings,
@@ -27,11 +28,19 @@ import {
   type VoteTallyPayload,
 } from '../shared/types.ts';
 import {
+  MIN_PLAYERS,
+  MAX_PLAYERS,
+  getDefaultRoleConfig,
+  validateRoleConfig,
+} from '../shared/roleConfig.ts';
+import {
   computeActiveVoiceScopeKeys,
   getDayLivingScopeKey,
   getLobbyScopeKey,
   getNightMafiaScopeKey,
 } from './voiceAccess.ts';
+
+export { MIN_PLAYERS, MAX_PLAYERS };
 
 function randomId(): string {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.randomUUID) {
@@ -55,8 +64,6 @@ export function secureRandomFloat(): number {
 
 // Unambiguous room-code alphabet from §5.7 (no 0/O/1/I)
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-export const MIN_PLAYERS = 5;
-export const MAX_PLAYERS = 15;
 
 export interface RoleDistribution {
   mafia_team: number;
@@ -68,35 +75,41 @@ export interface RoleDistribution {
 }
 
 /**
- * Exact role distribution from §5.1 for N = 5..15.
- * Mafia-team = floor(N / 3). Godfather takes 1 slot only when Mafia-team >= 2 (6+ players).
- * Detective = 1, Doctor = 1, remaining = Civilians.
+ * Authoritative role distribution for N = 5..15.
+ * Uses the host's validated custom RoleConfig when provided, or the balanced
+ * default from the Role Restriction Table. Godfather takes 1 Mafia slot when
+ * total Mafia >= 2.
  */
-export function getRoleDistribution(playerCount: number): RoleDistribution {
+export function getRoleDistribution(
+  playerCount: number,
+  customConfig?: RoleConfig,
+): RoleDistribution {
   if (playerCount < MIN_PLAYERS || playerCount > MAX_PLAYERS) {
     throw new MafiaError(
       'NOT_ENOUGH_PLAYERS',
-      `Player count must be between ${MIN_PLAYERS} and ${MAX_PLAYERS}`
+      `Player count must be between ${MIN_PLAYERS} and ${MAX_PLAYERS}`,
     );
   }
-  const mafiaTeam = Math.floor(playerCount / 3);
+  const config = customConfig ?? getDefaultRoleConfig(playerCount);
+  const validation = validateRoleConfig(playerCount, config);
+  if (!validation.valid) {
+    throw new MafiaError('INVALID_ROLE_CONFIG', validation.errors[0]);
+  }
+  const mafiaTeam = config.mafia;
   const godfather = mafiaTeam >= 2 ? 1 : 0;
   const plainMafia = mafiaTeam - godfather;
-  const detective = 1;
-  const doctor = 1;
-  const civilian = playerCount - mafiaTeam - detective - doctor;
   return {
     mafia_team: mafiaTeam,
     godfather,
     mafia: plainMafia,
-    detective,
-    doctor,
-    civilian,
+    detective: config.detective,
+    doctor: config.doctor,
+    civilian: validation.citizens,
   };
 }
 
-export function buildRoleDeck(playerCount: number): Role[] {
-  const dist = getRoleDistribution(playerCount);
+export function buildRoleDeck(playerCount: number, customConfig?: RoleConfig): Role[] {
+  const dist = getRoleDistribution(playerCount, customConfig);
   const deck: Role[] = [];
   for (let i = 0; i < dist.godfather; i++) deck.push('godfather');
   for (let i = 0; i < dist.mafia; i++) deck.push('mafia');
@@ -142,9 +155,8 @@ interface NightActionRecord {
   created_at: string;
 }
 
-interface DoctorState {
+export interface DoctorState {
   doctor_id: string;
-  self_protect_used: boolean;
   last_protected_id: string | null;
 }
 
@@ -165,7 +177,8 @@ export interface InternalGame {
   night_actions: Record<string, NightActionRecord>; // keyed by `${day}:${actor_id}`
   votes: Record<string, string | null>; // current day votes keyed by voter_id; null = skip
   private_results: PrivateInvestigationResult[];
-  doctor_state: DoctorState | null;
+  doctor_states: Record<string, DoctorState>;
+  role_config_snapshot: RoleConfig;
   messages: ChatMessage[];
   role_reveal_ready_user_ids: string[];
   discussion_ready_user_ids: string[];
@@ -221,6 +234,9 @@ export interface CompletedMatchEvent {
   days_played: number;
   player_count: number;
   human_count: number;
+  mafia_count: number;
+  doctor_count: number;
+  detective_count: number;
   started_at: string;
   ended_at: string;
   players: CompletedMatchPlayerEvent[];
@@ -244,6 +260,7 @@ export class MafiaGameEngine {
   private rateLimitBuckets = new Map<string, number[]>();
   private failedJoinBuckets = new Map<string, number[]>();
   private advancingGames = new Set<string>();
+  private customRoleConfigRooms = new Set<string>();
   private callbacks: EngineCallbacks;
   private nowFn: () => number;
   private rng: () => number;
@@ -494,11 +511,22 @@ export class MafiaGameEngine {
 
   createRoom(
     userId: string,
-    options: { timer_preset?: TimerPreset; reveal_role_on_death?: boolean } = {}
+    options: {
+      timer_preset?: TimerPreset;
+      reveal_role_on_death?: boolean;
+      role_config?: RoleConfig;
+    } = {}
   ): Room {
     const profile = this.profiles.get(userId);
     if (!profile) {
       throw new MafiaError('INVALID_USERNAME', 'Create a profile first.');
+    }
+
+    if (options.role_config) {
+      const check = validateRoleConfig(MIN_PLAYERS, options.role_config);
+      if (!check.valid) {
+        throw new MafiaError('INVALID_ROLE_CONFIG', check.errors[0]);
+      }
     }
 
     // Leave any prior room cleanly
@@ -521,7 +549,11 @@ export class MafiaGameEngine {
       options.timer_preset && options.timer_preset in TIMER_PRESETS
         ? options.timer_preset
         : 'normal';
-    const settings = buildRoomSettings(preset, options.reveal_role_on_death ?? true);
+    const settings = buildRoomSettings(
+      preset,
+      options.reveal_role_on_death ?? true,
+      options.role_config ?? getDefaultRoleConfig(MIN_PLAYERS),
+    );
 
     const room: Room = {
       id: randomId(),
@@ -533,6 +565,10 @@ export class MafiaGameEngine {
       active_game_id: null,
       voice_epoch: 0,
     };
+
+    if (options.role_config) {
+      this.customRoleConfigRooms.add(room.id);
+    }
 
     const now = this.nowFn();
     const hostMember: RoomMember = {
@@ -602,6 +638,9 @@ export class MafiaGameEngine {
       joined_at: now,
     });
     this.roomMembers.set(room.id, members);
+    if (room.status === 'lobby' && !this.customRoleConfigRooms.has(room.id)) {
+      room.settings.role_config = getDefaultRoleConfig(members.length);
+    }
     this.notifyRoom(room.id);
     return room;
   }
@@ -626,6 +665,7 @@ export class MafiaGameEngine {
         this.games.delete(room.active_game_id);
       }
       this.rooms.delete(roomId);
+      this.customRoleConfigRooms.delete(roomId);
       this.emitVoiceLifecycle({
         type: 'member_removed',
         roomId,
@@ -634,6 +674,10 @@ export class MafiaGameEngine {
         roomClosed: true,
       });
       return;
+    }
+
+    if (room.status === 'lobby' && !this.customRoleConfigRooms.has(roomId)) {
+      room.settings.role_config = getDefaultRoleConfig(members.length);
     }
 
     this.emitVoiceLifecycle({
@@ -701,6 +745,9 @@ export class MafiaGameEngine {
     if (idx === -1) throw new MafiaError('INVALID_TARGET');
     const activeScopeKeys = computeActiveVoiceScopeKeys(room, null);
     members.splice(idx, 1);
+    if (room.status === 'lobby' && !this.customRoleConfigRooms.has(roomId)) {
+      room.settings.role_config = getDefaultRoleConfig(members.length);
+    }
     this.emitVoiceLifecycle({
       type: 'member_removed',
       roomId,
@@ -714,12 +761,29 @@ export class MafiaGameEngine {
   updateRoomSettings(
     roomId: string,
     hostId: string,
-    patch: { timer_preset?: TimerPreset; reveal_role_on_death?: boolean }
+    patch: {
+      timer_preset?: TimerPreset;
+      reveal_role_on_death?: boolean;
+      role_config?: RoleConfig;
+    }
   ): RoomSettings {
     const room = this.rooms.get(roomId);
     if (!room) throw new MafiaError('ROOM_NOT_FOUND');
     if (room.host_user_id !== hostId) throw new MafiaError('NOT_HOST');
     if (room.status !== 'lobby') throw new MafiaError('WRONG_PHASE');
+
+    const members = this.roomMembers.get(roomId) ?? [];
+    let nextRoleConfig = room.settings.role_config;
+    if (patch.role_config) {
+      const validation = validateRoleConfig(members.length, patch.role_config, {
+        allowUnderMinPlayers: true,
+      });
+      if (!validation.valid) {
+        throw new MafiaError('INVALID_ROLE_CONFIG', validation.errors[0]);
+      }
+      nextRoleConfig = { ...patch.role_config };
+      this.customRoleConfigRooms.add(roomId);
+    }
 
     const preset =
       patch.timer_preset && patch.timer_preset in TIMER_PRESETS
@@ -730,7 +794,7 @@ export class MafiaGameEngine {
         ? patch.reveal_role_on_death
         : room.settings.reveal_role_on_death;
 
-    room.settings = buildRoomSettings(preset, reveal);
+    room.settings = buildRoomSettings(preset, reveal, nextRoleConfig);
     this.notifyRoom(roomId);
     return room.settings;
   }
@@ -777,7 +841,13 @@ export class MafiaGameEngine {
       throw new MafiaError('NOT_ALL_READY', 'All players must be ready before starting.');
     }
 
-    const deck = shuffleArray(buildRoleDeck(members.length), this.rng);
+    const roleConfig = room.settings.role_config ?? getDefaultRoleConfig(members.length);
+    const roleValidation = validateRoleConfig(members.length, roleConfig);
+    if (!roleValidation.valid) {
+      throw new MafiaError('INVALID_ROLE_CONFIG', roleValidation.errors[0]);
+    }
+
+    const deck = shuffleArray(buildRoleDeck(members.length, roleConfig), this.rng);
     const orderedMembers = shuffleArray(members, this.rng);
 
     const gameId = randomId();
@@ -785,13 +855,18 @@ export class MafiaGameEngine {
 
     const roles: Record<string, SecretPlayerRole> = {};
     const players: GamePlayerPublic[] = [];
-    let doctorId: string | null = null;
+    const doctorStates: Record<string, DoctorState> = {};
 
     orderedMembers.forEach((m, index) => {
       const role = deck[index];
       const team = roleToTeam(role);
       roles[m.user_id] = { user_id: m.user_id, role, team };
-      if (role === 'doctor') doctorId = m.user_id;
+      if (role === 'doctor') {
+        doctorStates[m.user_id] = {
+          doctor_id: m.user_id,
+          last_protected_id: null,
+        };
+      }
       players.push({
         game_id: gameId,
         user_id: m.user_id,
@@ -823,9 +898,8 @@ export class MafiaGameEngine {
       night_actions: {},
       votes: {},
       private_results: [],
-      doctor_state: doctorId
-        ? { doctor_id: doctorId, self_protect_used: false, last_protected_id: null }
-        : null,
+      doctor_states: doctorStates,
+      role_config_snapshot: { ...roleConfig },
       messages: [],
       role_reveal_ready_user_ids: [],
       discussion_ready_user_ids: [],
@@ -926,19 +1000,15 @@ export class MafiaGameEngine {
       if (actorSecret.role !== 'doctor') {
         throw new MafiaError('INVALID_TARGET', 'Only the Doctor can protect.');
       }
-      if (game.doctor_state) {
-        if (targetId === actorId && game.doctor_state.self_protect_used) {
-          throw new MafiaError(
-            'INVALID_TARGET',
-            'Doctor may only protect themselves once per game.'
-          );
-        }
-        if (game.doctor_state.last_protected_id === targetId) {
-          throw new MafiaError(
-            'INVALID_TARGET',
-            'Doctor cannot protect the same player two nights in a row.'
-          );
-        }
+      if (targetId === actorId) {
+        throw new MafiaError('INVALID_TARGET', 'Doctors cannot protect themselves.');
+      }
+      const docState = game.doctor_states[actorId];
+      if (docState && docState.last_protected_id === targetId) {
+        throw new MafiaError(
+          'INVALID_TARGET',
+          'Doctor cannot protect the same player two nights in a row.'
+        );
       }
     } else {
       throw new MafiaError('INVALID_TARGET', 'Unknown night action.');
@@ -1355,26 +1425,22 @@ export class MafiaGameEngine {
       }
     }
 
-    // Doctor protection (§5.3)
-    const protectAction = actionsForDay.find((a) => a.action === 'protect');
-    const protectedTargetId = protectAction?.target_id ?? null;
-    if (game.doctor_state) {
-      if (protectAction) {
-        if (protectAction.target_id === game.doctor_state.doctor_id) {
-          game.doctor_state.self_protect_used = true;
-        }
-        game.doctor_state.last_protected_id = protectAction.target_id;
-      } else {
-        // Doctor did not protect tonight -> clears consecutive restriction
-        game.doctor_state.last_protected_id = null;
-      }
+    // Doctor protection (supports 0, 1, or 2+ Doctors independently)
+    const protectActions = actionsForDay.filter((a) => a.action === 'protect');
+    const protectedTargetIds = new Set<string>(protectActions.map((a) => a.target_id));
+    const protectByDoctor = new Map<string, string>(
+      protectActions.map((a) => [a.actor_id, a.target_id]),
+    );
+    for (const docState of Object.values(game.doctor_states)) {
+      // If a Doctor did not protect tonight, their consecutive-night lock clears
+      docState.last_protected_id = protectByDoctor.get(docState.doctor_id) ?? null;
     }
 
-    // (b & c) Apply kill unless protected by Doctor
+    // (b & c) Apply kill unless protected by at least one Doctor
     let diedUserId: string | null = null;
     let revealedRole: Role | null = null;
 
-    if (mafiaTargetId && mafiaTargetId !== protectedTargetId) {
+    if (mafiaTargetId && !protectedTargetIds.has(mafiaTargetId)) {
       const victim = game.players.find((p) => p.user_id === mafiaTargetId && p.is_alive);
       if (victim) {
         victim.is_alive = false;
@@ -1404,9 +1470,9 @@ export class MafiaGameEngine {
       }
     }
 
-    // (d) Detective investigation result (stored privately for Detective only; Godfather reads as not_mafia)
-    const investigateAction = actionsForDay.find((a) => a.action === 'investigate');
-    if (investigateAction) {
+    // (d) Detective investigation results (supports 0, 1, or 2+ Detectives; Godfather reads as not_mafia)
+    const investigateActions = actionsForDay.filter((a) => a.action === 'investigate');
+    for (const investigateAction of investigateActions) {
       const targetSecret = game.roles[investigateAction.target_id];
       const result: 'mafia' | 'not_mafia' =
         targetSecret?.role === 'mafia' ? 'mafia' : 'not_mafia';
@@ -1666,6 +1732,9 @@ export class MafiaGameEngine {
         days_played: Math.max(1, game.day_number),
         player_count: game.players.length,
         human_count: completedHumanPlayers.length,
+        mafia_count: game.role_config_snapshot.mafia,
+        doctor_count: game.role_config_snapshot.doctor,
+        detective_count: game.role_config_snapshot.detective,
         started_at: game.started_at,
         ended_at: game.ended_at,
         players: completedHumanPlayers,
@@ -1761,10 +1830,11 @@ export class MafiaGameEngine {
         team: viewerSecret.team,
         teammates,
         doctor_constraints:
-          viewerSecret.role === 'doctor' && internalGame.doctor_state
+          viewerSecret.role === 'doctor'
             ? {
-                self_protect_used: internalGame.doctor_state.self_protect_used,
-                last_protected_id: internalGame.doctor_state.last_protected_id,
+                can_self_protect: false,
+                last_protected_id:
+                  internalGame.doctor_states[viewerUserId]?.last_protected_id ?? null,
               }
             : undefined,
       };

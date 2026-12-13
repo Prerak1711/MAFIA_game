@@ -11,6 +11,7 @@ import {
   type PlayerStats,
   type Profile,
   type ReactionBroadcast,
+  type RoleConfig,
   type TimerPreset,
 } from '../shared/types';
 
@@ -124,12 +125,14 @@ class LocalMafiaRuntime {
   createRoom(
     userId: string,
     timerPreset: TimerPreset,
-    revealRoleOnDeath: boolean
+    revealRoleOnDeath: boolean,
+    roleConfig?: RoleConfig,
   ): { snapshot: ClientGameSnapshot } {
     this.ensureTicker();
     const room = this.engine.createRoom(userId, {
       timer_preset: timerPreset,
       reveal_role_on_death: revealRoleOnDeath,
+      role_config: roleConfig,
     });
     return { snapshot: this.engine.getClientSnapshot(room.id, userId) };
   }
@@ -165,7 +168,11 @@ class LocalMafiaRuntime {
   updateSettings(
     userId: string,
     roomId: string,
-    patch: { timer_preset?: TimerPreset; reveal_role_on_death?: boolean }
+    patch: {
+      timer_preset?: TimerPreset;
+      reveal_role_on_death?: boolean;
+      role_config?: RoleConfig;
+    }
   ): { snapshot: ClientGameSnapshot } {
     this.engine.updateRoomSettings(roomId, userId, patch);
     return { snapshot: this.engine.getClientSnapshot(roomId, userId) };

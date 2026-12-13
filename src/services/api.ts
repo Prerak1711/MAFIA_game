@@ -11,6 +11,7 @@ import {
   type PlayerStats,
   type Profile,
   type ReactionBroadcast,
+  type RoleConfig,
   type TimerPreset,
   type VoiceSyncEventPayload,
   type VoiceTokenResponse,
@@ -64,6 +65,7 @@ export const ERROR_MESSAGES: Record<
   INVALID_USERNAME: 'Please choose a name between 2 and 20 characters.',
   ALREADY_IN_ROOM: 'You are already in this room.',
   INVALID_CHANNEL: 'You do not have access to post in that channel.',
+  INVALID_ROLE_CONFIG: 'Role configuration does not meet the limits for the current player count.',
   AUTH_REQUIRED: 'Please sign in with Google to play online multiplayer.',
   INVALID_TOKEN: 'Your authentication session is invalid. Please sign in again.',
   TOKEN_EXPIRED: 'Your session expired. Please sign in again.',
@@ -329,15 +331,25 @@ export const mafiaApi = {
   createRoom: (
     timer_preset: TimerPreset,
     reveal_role_on_death: boolean,
-    options?: { allowGuestLocal?: boolean }
+    options?: { allowGuestLocal?: boolean; role_config?: RoleConfig }
   ) =>
     runWithFallback(
       () =>
         apiRequest<{ snapshot: ClientGameSnapshot }>('/api/rooms', {
           method: 'POST',
-          body: { timer_preset, reveal_role_on_death },
+          body: {
+            timer_preset,
+            reveal_role_on_death,
+            ...(options?.role_config ? { role_config: options.role_config } : {}),
+          },
         }),
-      (userId) => getLocalRuntime().createRoom(userId, timer_preset, reveal_role_on_death),
+      (userId) =>
+        getLocalRuntime().createRoom(
+          userId,
+          timer_preset,
+          reveal_role_on_death,
+          options?.role_config,
+        ),
       { requireRemoteAuth: !options?.allowGuestLocal }
     ),
 
@@ -380,7 +392,11 @@ export const mafiaApi = {
 
   updateSettings: (
     roomId: string,
-    patch: { timer_preset?: TimerPreset; reveal_role_on_death?: boolean }
+    patch: {
+      timer_preset?: TimerPreset;
+      reveal_role_on_death?: boolean;
+      role_config?: RoleConfig;
+    }
   ) =>
     runWithFallback(
       () =>

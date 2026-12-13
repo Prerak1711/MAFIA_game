@@ -433,7 +433,7 @@ test('5-7. Room membership, reaction validation, host-only controls, and /advanc
     assert.equal(outsiderAdv.body.error.code, 'NOT_IN_ROOM');
 
     // Non-host member advance -> 403 NOT_HOST (even after timer expires)
-    h.advanceClock(10_000);
+    h.advanceClock(16_000);
     const memberAdv = await apiJson<{ error: { code: string } }>(
       h.baseUrl,
       `/api/games/${gameId}/advance`,
@@ -485,7 +485,7 @@ test('8. Private game state isolation: roles, Mafia chat/targets, and Detective 
   const h = await startTestServer();
   try {
     const { gameId } = await setupSixPlayerGame(h.baseUrl);
-    h.advanceClock(10_000);
+    h.advanceClock(16_000);
     await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
       method: 'POST',
       token: TOK.host,
@@ -860,7 +860,7 @@ test('12. Legitimate authenticated multiplayer game flow works end-to-end', asyn
     const gameId = startRes.body.snapshot.game!.id;
 
     // Advance role_reveal -> night after timer
-    h.advanceClock(10_000);
+    h.advanceClock(16_000);
     const toNight = await apiJson<{ snapshot: ClientGameSnapshot }>(
       h.baseUrl,
       `/api/games/${gameId}/advance`,
@@ -1020,4 +1020,107 @@ test('13. Cold-start verified Firebase users can create and join rooms without p
     await h.close();
   }
 });
+
+test('14. Custom role configuration API enforces host-only control, backend validation, and post-start lock', async () => {
+  const h = await startTestServer();
+  try {
+    const createRes = await apiJson<{
+      room: { id: string; code: string };
+      snapshot: ClientGameSnapshot;
+    }>(h.baseUrl, '/api/rooms', {
+      method: 'POST',
+      token: TOK.host,
+      body: {
+        timer_preset: 'fast',
+        reveal_role_on_death: true,
+        role_config: { mafia: 1, doctor: 1, detective: 1 },
+      },
+    });
+    assert.equal(createRes.status, 200);
+    const { id: roomId, code: roomCode } = createRes.body.room;
+
+    // Join 5 more players (total 6 players)
+    for (const tok of [TOK.p2, TOK.p3, TOK.p4, TOK.p5, TOK.p6]) {
+      const jr = await apiJson(h.baseUrl, '/api/rooms/join', {
+        method: 'POST',
+        token: tok,
+        body: { code: roomCode },
+      });
+      assert.equal(jr.status, 200);
+      const rr = await apiJson(h.baseUrl, `/api/rooms/${roomId}/ready`, {
+        method: 'POST',
+        token: tok,
+        body: { is_ready: true },
+      });
+      assert.equal(rr.status, 200);
+    }
+
+    // Non-host cannot change role_config -> 403 NOT_HOST
+    const nonHostRes = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/rooms/${roomId}/settings`,
+      {
+        method: 'POST',
+        token: TOK.p2,
+        body: { role_config: { mafia: 2, doctor: 1, detective: 1 } },
+      },
+    );
+    assert.equal(nonHostRes.status, 403);
+    assert.equal(nonHostRes.body.error.code, 'NOT_HOST');
+
+    // Host submitting invalid config for 6 players (2 doctors > max 1) -> 400 INVALID_ROLE_CONFIG
+    const invalidRes = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/rooms/${roomId}/settings`,
+      {
+        method: 'POST',
+        token: TOK.host,
+        body: { role_config: { mafia: 2, doctor: 2, detective: 1 } },
+      },
+    );
+    assert.equal(invalidRes.status, 400);
+    assert.equal(invalidRes.body.error.code, 'INVALID_ROLE_CONFIG');
+
+    // Host submitting valid 6P config (2 Mafia, 1 Doctor, 1 Detective, 2 Citizens) -> 200
+    const validRes = await apiJson<{ snapshot: ClientGameSnapshot }>(
+      h.baseUrl,
+      `/api/rooms/${roomId}/settings`,
+      {
+        method: 'POST',
+        token: TOK.host,
+        body: { role_config: { mafia: 2, doctor: 1, detective: 1 } },
+      },
+    );
+    assert.equal(validRes.status, 200);
+    assert.deepEqual(validRes.body.snapshot.room?.settings.role_config, {
+      mafia: 2,
+      doctor: 1,
+      detective: 1,
+    });
+
+    // Start game -> 200
+    const startRes = await apiJson<{ snapshot: ClientGameSnapshot }>(
+      h.baseUrl,
+      `/api/rooms/${roomId}/start`,
+      { method: 'POST', token: TOK.host },
+    );
+    assert.equal(startRes.status, 200);
+
+    // Post-start role_config update MUST be rejected -> 409 WRONG_PHASE
+    const lockedRes = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/rooms/${roomId}/settings`,
+      {
+        method: 'POST',
+        token: TOK.host,
+        body: { role_config: { mafia: 1, doctor: 1, detective: 1 } },
+      },
+    );
+    assert.equal(lockedRes.status, 409);
+    assert.equal(lockedRes.body.error.code, 'WRONG_PHASE');
+  } finally {
+    await h.close();
+  }
+});
+
 

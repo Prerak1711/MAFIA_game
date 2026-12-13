@@ -53,6 +53,7 @@ import {
   validateExpectedPhase,
   validateNightActionInput,
   validateReactionInput,
+  validateRoleConfigInput,
   validateRoomCode,
   validateTimerPreset,
   validateUsernameInput,
@@ -124,6 +125,7 @@ function mapMafiaErrorToHttpStatus(code: ErrorCode): number {
       return 429;
     case 'INVALID_USERNAME':
     case 'INVALID_TARGET':
+    case 'INVALID_ROLE_CONFIG':
     default:
       return 400;
   }
@@ -807,9 +809,11 @@ export async function createMafiaServer(
         body.reveal_role_on_death,
         'reveal_role_on_death'
       );
+      const roleConfig = validateRoleConfigInput(body.role_config);
       const room = engine.createRoom(uid, {
         timer_preset: timerPreset,
         reveal_role_on_death: revealRoleOnDeath,
+        role_config: roleConfig,
       });
       const snapshot = engine.getClientSnapshot(room.id, uid);
       res.json({ room, snapshot });
@@ -902,9 +906,11 @@ export async function createMafiaServer(
         body.reveal_role_on_death,
         'reveal_role_on_death'
       );
+      const roleConfig = validateRoleConfigInput(body.role_config);
       engine.updateRoomSettings(roomId, uid, {
         timer_preset: timerPreset,
         reveal_role_on_death: revealRoleOnDeath,
+        role_config: roleConfig,
       });
       const snapshot = engine.getClientSnapshot(roomId, uid);
       res.json({ snapshot });

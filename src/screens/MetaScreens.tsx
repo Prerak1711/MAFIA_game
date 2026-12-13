@@ -514,19 +514,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       <section className="bg-[#17171C] border border-[#282834] rounded-2xl p-6 space-y-4">
         <h2 className="font-display text-lg font-bold text-[#F2F2F2] inline-flex items-center gap-2">
           <Info className="w-5 h-5 text-[#D4AF37]" />
-          Official Role Distribution (5–15 Players)
+          Custom Role Configuration (5–15 Players)
         </h2>
         <p className="text-sm text-[#A0A0AB] leading-relaxed">
-          Mafia team size equals floor(players / 3). Detective = 1 and Doctor = 1 in every game.
-          The Godfather appears whenever the Mafia team has 2 or more members (6+ players) so the
-          Detective always has a valid lead in 5-player matches.
+          The room host can customize Mafia, Doctor, and Detective counts in the lobby within the
+          balance limits for your player count (up to 4 Mafia, 2 Doctors, and 2 Detectives in
+          13–15 player games). At least 2 Citizens must always remain, Mafia must stay fewer than
+          half the table, and a Godfather takes 1 Mafia slot whenever 2 or more Mafia are active.
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-[#D6D6DF]">
           <div className="p-3.5 rounded-xl bg-[#1F1F26]">
             <p className="font-semibold text-[#F1D98C] mb-1">Night Resolution Order</p>
             <p className="text-[#A0A0AB]">
-              1. Mafia majority (Godfather breaks ties). 2. Doctor protection blocks the hit
-              silently. 3. Detective receives a private result (Godfather reads as Not Mafia).
+              1. Mafia majority (Godfather breaks ties). 2. Doctors protect another player silently
+              (no self-protection and no consecutive repeats). 3. Detectives receive private results
+              (Godfather reads as Not Mafia).
             </p>
           </div>
           <div className="p-3.5 rounded-xl bg-[#1F1F26]">

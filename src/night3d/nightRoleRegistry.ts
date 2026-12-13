@@ -365,11 +365,11 @@ export function evaluateNightTargets(
         };
       }
     } else if (config.actionKind === 'protect') {
-      if (isMe && doctorConstraints?.self_protect_used) {
+      if (isMe) {
         return {
           player,
           eligible: false,
-          disabledReason: 'Self-protect already used',
+          disabledReason: 'Cannot protect yourself',
           isMe,
           isMafiaAlly,
           allyVoters,
@@ -406,13 +406,9 @@ export function buildDoctorRuleHint(
 ): string | null {
   if (snapshot.my_role?.role !== 'doctor') return null;
   const constraints = snapshot.my_role.doctor_constraints;
-  if (!constraints) return 'Choose one living player to protect tonight';
 
-  const selfPart = constraints.self_protect_used
-    ? 'Self-protection used'
-    : 'Self-protection available (1 left)';
-
-  const lastPlayer = constraints.last_protected_id
+  const selfPart = 'Cannot protect yourself';
+  const lastPlayer = constraints?.last_protected_id
     ? snapshot.game?.players.find((p) => p.user_id === constraints.last_protected_id)
     : null;
 

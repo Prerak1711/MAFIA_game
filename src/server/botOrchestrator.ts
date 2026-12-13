@@ -138,10 +138,10 @@ export class BotOrchestrator {
             this.engine.submitNightAction(game.id, bot.user_id, 'investigate', target.user_id);
           }
         } else if (secret.role === 'doctor') {
-          const state = game.doctor_state;
+          const state = game.doctor_states[bot.user_id];
           const validTargets = alivePlayers.filter((p) => {
+            if (p.user_id === bot.user_id) return false;
             if (state?.last_protected_id === p.user_id) return false;
-            if (p.user_id === bot.user_id && state?.self_protect_used) return false;
             return true;
           });
           if (validTargets.length > 0) {

@@ -56,8 +56,8 @@ export const ROLE_META: Record<
     teamLabel: 'Town Council',
     accent: '#3FB950',
     summary:
-      'Guard one life each night from the Syndicate. You may protect yourself once per match and never the same soul twice in a row.',
-    nightRule: 'Select one player to protect through the night.',
+      'Guard one ally each night from the Syndicate. You cannot protect yourself or shield the same player two nights in a row.',
+    nightRule: 'Select another living player to protect through the night.',
   },
   civilian: {
     name: 'Civilian',

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Bot,
   Box,
   Check,
@@ -19,9 +20,11 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import type { Room, RoomMember, RoomSettings, TimerPreset } from '../shared/types';
+import type { RoleConfig, Room, RoomMember, RoomSettings, TimerPreset } from '../shared/types';
+import { getDefaultRoleConfig, validateRoleConfig } from '../shared/roleConfig';
 import { PlayerAvatar } from '../components/Avatars';
 import { ActionButton } from '../components/DesignSystem';
+import { RoleConfigPanel } from '../components/RoleConfigPanel';
 import { audioEngine } from '../services/audio';
 import { useVoice } from '../voice/VoiceProvider';
 import { detectWebGLSupport } from './proceduralTextures';
@@ -84,6 +87,7 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
   const [copied, setCopied] = useState(false);
   const [starting, setStarting] = useState(false);
   const [addingBots, setAddingBots] = useState(false);
+  const [updatingRoleConfig, setUpdatingRoleConfig] = useState(false);
   const [togglingReady, setTogglingReady] = useState(false);
 
   const isHost = room.host_user_id === currentUserId;
@@ -91,7 +95,22 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
   const nonHostMembers = members.filter((m) => m.user_id !== room.host_user_id);
   const allNonHostReady = nonHostMembers.every((m) => m.is_ready);
   const readyCount = members.filter((m) => m.is_ready || m.user_id === room.host_user_id).length;
-  const canStart = isHost && members.length >= 5 && members.length <= 15 && allNonHostReady;
+
+  const activeRoleConfig: RoleConfig = useMemo(
+    () => room.settings.role_config ?? getDefaultRoleConfig(members.length),
+    [room.settings.role_config, members.length],
+  );
+  const roleValidation = useMemo(
+    () => validateRoleConfig(members.length, activeRoleConfig),
+    [members.length, activeRoleConfig],
+  );
+
+  const canStart =
+    isHost &&
+    members.length >= 5 &&
+    members.length <= 15 &&
+    allNonHostReady &&
+    roleValidation.valid;
   const fillNeeded = Math.max(0, 5 - members.length);
 
   const selectedMember = useMemo(
@@ -203,9 +222,24 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
     setSelectedMemberId((prev) => (prev === userId ? null : userId));
   }, []);
 
+  const handleUpdateRoleConfig = useCallback(
+    async (nextConfig: RoleConfig) => {
+      setUpdatingRoleConfig(true);
+      audioEngine.play('click');
+      try {
+        await onUpdateSettings({ role_config: nextConfig });
+      } finally {
+        setUpdatingRoleConfig(false);
+      }
+    },
+    [onUpdateSettings],
+  );
+
   const startStatusText =
     members.length < 5
       ? `${5 - members.length} more ${5 - members.length === 1 ? 'player' : 'players'} needed`
+      : !roleValidation.valid
+      ? roleValidation.errors[0]
       : !allNonHostReady
       ? 'Waiting for players to ready up'
       : 'All players ready';
@@ -495,10 +529,10 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
           <div
             role="dialog"
             aria-label={activeDrawer === 'roster' ? 'Seated players roster' : 'Table settings'}
-            className="pointer-events-auto mb-2.5 w-full max-w-[38rem] max-h-[52vh] overflow-y-auto rounded-2xl border border-[#2F2F3D] p-4 shadow-2xl animate-fade-slide"
-            style={{ backgroundColor: 'rgba(17, 17, 23, 0.95)' }}
+            className="pointer-events-auto mb-2.5 w-full max-w-[38rem] max-h-[56vh] sm:max-h-[64vh] flex flex-col overflow-hidden rounded-2xl border border-[#2F2F3D] shadow-2xl animate-fade-slide"
+            style={{ backgroundColor: 'rgba(17, 17, 23, 0.96)' }}
           >
-            <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#262632]">
+            <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[#262632]">
               <h2 className="font-display text-base font-bold text-[#F2F2F2] inline-flex items-center gap-2">
                 {activeDrawer === 'roster' ? (
                   <>
@@ -522,6 +556,7 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
               </button>
             </div>
 
+            <div className="flex-1 overflow-y-auto p-4">
             {activeDrawer === 'roster' ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {members.map((m) => {
@@ -600,6 +635,15 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
               </div>
             ) : (
               <div className="space-y-4">
+                <RoleConfigPanel
+                  totalPlayers={members.length}
+                  roleConfig={activeRoleConfig}
+                  isHost={isHost}
+                  isLocked={room.status !== 'lobby' || starting}
+                  updating={updatingRoleConfig}
+                  onChange={handleUpdateRoleConfig}
+                />
+
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-[#D6D6DF] font-medium">Phase Timer Pace</span>
@@ -676,6 +720,7 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
                 )}
               </div>
             )}
+            </div>
           </div>
         )}
 
@@ -710,6 +755,24 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
             className="pointer-events-auto w-full max-w-[52rem] rounded-2xl border border-[#2E2E3C] px-3 py-2.5 sm:px-4 sm:py-3 shadow-2xl"
             style={{ backgroundColor: 'rgba(15, 15, 21, 0.92)' }}
           >
+            {isHost && members.length >= 5 && !roleValidation.valid && activeDrawer !== 'settings' && (
+              <div
+                role="alert"
+                className="mb-2.5 flex items-center justify-between gap-2 rounded-xl bg-[#2B1218] border border-[#E0243F]/70 px-3 py-2 text-xs text-[#FFD7DC]"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-[#F85149] shrink-0" />
+                  <span className="truncate">{roleValidation.errors[0]}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer('settings')}
+                  className="shrink-0 px-2.5 py-1 rounded-lg bg-[#B3122B] hover:bg-[#CE1936] text-[11px] font-semibold text-[#F2F2F2] cursor-pointer"
+                >
+                  Adjust Roles
+                </button>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               {/* Left Utility Triggers: Roster & Table Settings */}
               <div className="flex items-center gap-2">

@@ -1,3 +1,20 @@
+import {
+  getDefaultRoleConfig,
+  type RoleConfig,
+  type RoleLimits,
+  type RoleConfigValidationResult,
+  type RoleStepperBound,
+  type RoleStepperBounds,
+} from './roleConfig';
+
+export type {
+  RoleConfig,
+  RoleLimits,
+  RoleConfigValidationResult,
+  RoleStepperBound,
+  RoleStepperBounds,
+};
+
 export type Role = 'mafia' | 'godfather' | 'detective' | 'doctor' | 'civilian';
 export type Team = 'mafia' | 'town';
 
@@ -29,7 +46,8 @@ export type ErrorCode =
   | 'NOT_ALL_READY'
   | 'INVALID_USERNAME'
   | 'ALREADY_IN_ROOM'
-  | 'INVALID_CHANNEL';
+  | 'INVALID_CHANNEL'
+  | 'INVALID_ROLE_CONFIG';
 
 export class MafiaError extends Error {
   code: ErrorCode;
@@ -53,6 +71,7 @@ export interface RoomSettings {
   timer_preset: TimerPreset;
   durations: PhaseDurations;
   reveal_role_on_death: boolean;
+  role_config: RoleConfig;
   enabled_roles: {
     bodyguard: boolean;
     jester: boolean;
@@ -89,12 +108,14 @@ export const TIMER_PRESETS: Record<TimerPreset, PhaseDurations> = {
 
 export function buildRoomSettings(
   preset: TimerPreset = 'normal',
-  revealRoleOnDeath = true
+  revealRoleOnDeath = true,
+  roleConfig?: RoleConfig,
 ): RoomSettings {
   return {
     timer_preset: preset,
     durations: { ...TIMER_PRESETS[preset] },
     reveal_role_on_death: revealRoleOnDeath,
+    role_config: roleConfig ? { ...roleConfig } : getDefaultRoleConfig(5),
     enabled_roles: {
       bodyguard: false,
       jester: false,
@@ -270,7 +291,7 @@ export interface MyRolePayload {
   team: Team;
   teammates: Array<{ user_id: string; username: string; role: Role }>;
   doctor_constraints?: {
-    self_protect_used: boolean;
+    can_self_protect: boolean;
     last_protected_id: string | null;
   };
 }

@@ -18,6 +18,7 @@ import {
   type GameHistoryEntry,
   type PlayerStats,
   type Profile,
+  type RoleConfig,
   type Room,
   type RoomMember,
   type TimerPreset,
@@ -460,6 +461,7 @@ interface LobbyScreenProps {
   onUpdateSettings: (patch: {
     timer_preset?: TimerPreset;
     reveal_role_on_death?: boolean;
+    role_config?: RoleConfig;
   }) => Promise<void>;
   onStartGame: () => Promise<void>;
   onLeaveRoom: () => Promise<void>;

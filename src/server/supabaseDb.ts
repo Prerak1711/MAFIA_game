@@ -36,6 +36,9 @@ export interface CompletedMatchPayload {
   days_played: number;
   player_count: number;
   human_count: number;
+  mafia_count?: number;
+  doctor_count?: number;
+  detective_count?: number;
   started_at: string;
   ended_at: string;
   players: CompletedMatchPlayerPayload[];
@@ -644,6 +647,9 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
         days_played: payload.days_played,
         player_count: payload.player_count,
         human_count: payload.human_count,
+        mafia_count: payload.mafia_count ?? 0,
+        doctor_count: payload.doctor_count ?? 0,
+        detective_count: payload.detective_count ?? 0,
         started_at: payload.started_at,
         ended_at: payload.ended_at,
       };
@@ -734,6 +740,9 @@ export class InMemorySqlModelRepository implements PersistentDatabaseRepository 
       days_played: number;
       player_count: number;
       human_count: number;
+      mafia_count: number;
+      doctor_count: number;
+      detective_count: number;
       status: 'completed';
       started_at: string;
       ended_at: string;
@@ -903,6 +912,9 @@ export class InMemorySqlModelRepository implements PersistentDatabaseRepository 
       days_played: payload.days_played,
       player_count: payload.player_count,
       human_count: payload.human_count,
+      mafia_count: payload.mafia_count ?? 0,
+      doctor_count: payload.doctor_count ?? 0,
+      detective_count: payload.detective_count ?? 0,
       status: 'completed',
       started_at: payload.started_at,
       ended_at: payload.ended_at,
