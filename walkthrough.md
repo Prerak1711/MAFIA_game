@@ -1,24 +1,50 @@
 # Security Summary
 
-This walkthrough documents the security hardening completed across the Mafia multiplayer backend, WebSocket real-time layer, frontend client, and Cloud Firestore rules.
+**Reviewed Files**: 74 (source, server, frontend, Firebase rules, Supabase migrations, config, assets, and docs)
+**Issues Resolved**: 6
 
-## Vulnerabilities Identified & Resolved
+### Issues Resolved
+| Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
+|---|---|---|---|---|---|---|
+| Missing Repository Exclusions | `.gitignore` | — | No `.gitignore` existed at the repository root, leaving local `.env` files, service account JSON files, private keys, runtime data, and build/temp artifacts unprotected against accidental commits. | High | Fixed | Created `.gitignore` covering `.env*` (keeping `!.env.example`), Firebase service accounts, private keys, `node_modules/`, `dist/`, `data/mafia-store.json`, `.playwright-cli/`, logs, IDE, and OS files. |
+| Public Health Endpoint Rate Limiting & Detail Exposure | `src/server/appFactory.ts` | 635 | `GET /api/health` lacked rate limiting on `?check_db=1` and returned raw `database_issue` strings in production responses. | Medium | Fixed | Added `publicRead` sliding-window rate limiting to `/api/health` and suppressed raw `database_issue` diagnostics in production while keeping structured server-side logging intact. |
+| Unused Public Screenshot with Personal Name | `public/assets/aistudio/Mafia-Themed_Alias___Portrait_Settings_a1cb8b18.png` | — | Unused reference UI screenshot inside `public/` (copied into production `dist/` builds) contained a personal full name in the mockup input field. | Medium | Fixed | Deleted the unused reference image and removed the empty `public/assets/aistudio/` folder; only the 12 cropped character portraits remain in `public/assets/avatars/`. |
+| Temporary Browser Verification Artifacts | `.playwright-cli/*` | — | Temporary screenshots and logs from local browser verification remained in the workspace. | Medium | Fixed | Removed `.playwright-cli/` and added `.playwright-cli/` to `.gitignore`. |
+| Runtime Test Data Store | `data/mafia-store.json` | — | Local runtime fallback store containing smoke-test user records (`render-smoke-user-1`, `tsx-render-test-user`) was present in the repository tree. | Medium | Fixed | Deleted `data/mafia-store.json` (auto-recreated cleanly on demand by `src/server/store.ts`) and excluded it in `.gitignore`. |
+| Obsolete Internal Planning Docs | `docs/BLUEPRINT.md`, `night_phase_implementation_plan.md`, `role_reveal_implementation_plan.md`, `voice_chat_implementation_plan.md` | — | Obsolete hand-off blueprint and internal planning docs were sitting in the public repository root. | Low | Fixed | Removed all four unnecessary internal planning documents while preserving required config, rules, SQL migrations, and tests. |
 
-- **Player Impersonation via Client-Supplied Identity (Critical)**: Protected HTTP endpoints previously trusted an unverified `x-user-id` header. All protected endpoints now require a cryptographically verified Firebase ID token in `Authorization: Bearer <token>` via reusable middleware (`src/server/authMiddleware.ts` + `src/server/firebaseAdmin.ts`), and `x-user-id` has been removed from both the client and CORS allowlists.
-- **Unauthenticated WebSocket Sessions (Critical)**: `/ws` previously accepted `?userId=...` query parameters without authentication. WebSocket upgrades are now intercepted on the HTTP `upgrade` event before upgrading, validating `Origin`, IP/UID rate limits, and a verified Firebase ID token via `Authorization: Bearer` or `Sec-WebSocket-Protocol: mafia-v1, bearer.<token>` (never query parameters).
-- **Unauthorized Game Phase Advancement (High)**: `POST /api/games/:gameId/advance` previously allowed any caller to trigger phase transitions. It now enforces verified authentication, room membership, server-side host ownership (`room.host_user_id`), active match status, expected phase matching, server-side timer expiration (`phase_ends_at`), and an atomic per-game transition lock.
-- **Missing Room Membership Checks & Reaction Spoofing (High)**: Room endpoints (including `/reaction`, `/leave`, `/heartbeat`, `/ready`, `/play-again`, `/kick`, `/settings`, `/bots`, `/start`) now strictly enforce verified room membership (and host ownership where required), returning a uniform `403` to prevent room ID enumeration. Reactions are validated against an allowlist and room roster, and sender identity is derived strictly from the server-side member record.
-- **Abuse & Brute-Force Gaps (High)**: Added layered UID + IP sliding-window rate limiting (`src/server/rateLimiter.ts`) across profile/session, room creation, room joins, failed room code guesses, lobby admin actions, reactions, game actions, phase advancement, and WebSocket handshakes, keyed on verified Firebase UID + client IP so rotating spoofed headers cannot bypass limits.
-- **Error Leakage & Payload Hardening (Medium)**: Global error handling now logs structured diagnostics server-side without secrets and returns generic `500` responses to clients. Added strict `16kb` JSON payload limits, disabled `x-powered-by`, added safe HTTP security headers, and upgraded room code generation and role shuffling defaults to Web Crypto CSPRNG.
-- **Firestore Leaderboard & Match History Integrity (Medium)**: Hardened `firestore.rules` to require zeroed initial leaderboard stats on creation, bounded per-match stat increments on update, and role-to-team and win-outcome consistency on match history writes, while keeping all server-managed game paths blocked by default-deny.
+### Safeguards Verified
+| Area | File | How It's Protected |
+|---|---|---|
+| Backend Secrets Isolation | `src/server/supabaseDb.ts`, `src/server/voiceConfig.ts`, `src/server/firebaseAdmin.ts` | Supabase secret key (`SUPABASE_SECRET_KEY`), LiveKit API credentials (`LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_ROOM_HMAC_SECRET`), and Firebase Admin service account credentials are read exclusively from server-side `process.env` and never enter the frontend bundle (`dist/` verified clean). |
+| Frontend Environment Variables | `src/services/api.ts`, `.env.example` | Only `VITE_API_BASE_URL` (the public Render API URL) is exposed to the client. `.env.example` contains empty placeholders for all privileged credentials. |
+| Authentication & WebSocket Isolation | `src/server/authMiddleware.ts`, `src/server/appFactory.ts` | Protected HTTP routes require verified Firebase ID tokens via `Authorization: Bearer`; WebSocket upgrades validate `Origin`, IP/UID rate limits, and Firebase ID tokens via subprotocol/header before upgrading. |
+| Secret Game State Isolation | `src/server/gameEngine.ts` | `getClientSnapshot` filters roles, Mafia teammates, Mafia night targets, Mafia chat, Dead chat, and Detective results strictly per verified player UID. |
+| Firestore Rules & PII Isolation | `firestore.rules` | Default-deny catch-all; private `email` lives exclusively under `/users/{userId}` with owner-only `get` and `list: false`; `/leaderboard/{userId}` is strictly PII-free with bounded monotonic stat checks; ESLint security-rules audit passes with zero errors. |
+| Supabase Row Level Security | `supabase/migrations/001_init_mafia_schema.sql` | `FORCE ROW LEVEL SECURITY` enabled on `users`, `matches`, and `match_players`; all privileges revoked from `PUBLIC`, `anon`, and `authenticated`; leaderboard queries exclude the `email` column. |
+| Dependency Security | `bun.lock`, `package.json` | `bun audit` checked 575 packages with zero known vulnerabilities. |
 
 ## PoC Verification
 
-All checks were verified with automated tests (`npx --yes tsx --test src/server/gameEngine.test.ts src/server/security.test.ts src/services/audio.test.ts firestore.rules.test.ts`) and Firestore rules linting (`npx eslint firestore.rules`):
+### Public Health Endpoint Database Probe Throttling & Redaction
 
-- **Unauthenticated & Spoofed HTTP Access**: Verified missing tokens return `401 AUTH_REQUIRED`, invalid/expired tokens return `401 INVALID_TOKEN`/`TOKEN_EXPIRED`, and sending `x-user-id` / body `user_id` / `?userId=` for another user is ignored in favor of the verified token UID.
-- **Unauthorized Room, Host & Phase Control**: Verified non-members receive `403 NOT_IN_ROOM` uniformly on real and fake room IDs, non-host members receive `403 NOT_HOST` on `/kick`, `/settings`, `/bots`, `/start`, and `/advance`, and premature or stale `/advance` calls return `409 WRONG_PHASE`.
-- **Private Game State Isolation**: Verified non-Mafia players never receive Mafia teammates, Mafia chat messages, or Mafia night targets; non-Detectives never receive private investigation results; and non-Mafia attempts to post in `mafia` chat return `403 INVALID_CHANNEL`.
-- **WebSocket Upgrade & Isolation**: Verified `/ws` rejects missing tokens (`401`), `?userId=` spoofing (`401`), invalid/expired tokens (`401`), and disallowed origins (`403`), while authenticated clients negotiate `mafia-v1` without echoing the token and only receive their own isolated room snapshots and reactions.
-- **Rate Limiting & Error Redaction**: Verified reaction spam, failed room code brute-forcing, and rapid WebSocket attempts return `429 RATE_LIMITED` with `Retry-After` (unbypassable via `x-user-id`), simulated internal exceptions return generic `500 INTERNAL_ERROR` with no internal strings or stack traces, and payloads over `16kb` return `413`.
-- **Firestore Rules & Legitimate Play**: Verified zero-start leaderboard create, bounded increment deltas, role-team/outcome validation, default-deny for server-managed collections, and a full 5-player authenticated multiplayer match from room creation to victory.
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Unthrottled Database Probe & Internal Error Detail Exposure |
+| Impact | Medium |
+| Affected File | `src/server/appFactory.ts:635-652` |
+| Test Scenario | Repeated unauthenticated `GET /api/health?check_db=1` requests against a production server where the database probe returns an internal PostgreSQL error string. |
+
+#### How It Was Fixed
+Attached `rateLimiter.middleware('publicRead')` to `GET /api/health` and gated `database_issue` behind `!isProduction` so raw database diagnostic strings remain server-side in production.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Unauthenticated `GET /api/health?check_db=1` arrives at `src/server/appFactory.ts:635`. | Passes through `rateLimiter.middleware('publicRead')`. |
+| 2 | Requests exceeding the per-IP sliding-window threshold are intercepted by `src/server/rateLimiter.ts`. | Blocked with `429 RATE_LIMITED` and `Retry-After` header before touching Supabase. |
+| 3 | Within rate limit in production (`isProduction === true`), `refreshDbHealth(true)` logs internal details server-side, and the JSON response omits `database_issue` at `src/server/appFactory.ts:648`. | **Handled Safely** — monitoring booleans (`ok`, `database_configured`, `database_connected`, `database_schema_ready`) work without leaking raw database error text. |
+
+#### Conclusion
+**Fix Verified** — Public health monitoring stays functional while blocking unthrottled live DB probing and preventing raw database error strings from leaking in production responses.

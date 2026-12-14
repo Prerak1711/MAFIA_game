@@ -11,7 +11,7 @@
     "build": "vite build",
     "start": "tsx server.ts",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/shared/roleConfig.test.ts src/night3d/nightRoleRegistry.test.ts src/server/gameEngine.test.ts src/server/security.test.ts src/server/supabaseDb.test.ts src/server/voiceAccess.test.ts src/server/voiceSecurity.test.ts src/voice/voiceStateMachine.test.ts src/lobby3d/seatLayout.test.ts src/roleReveal3d/revealStateMachine.test.ts"
+    "test": "tsx --test src/shared/avatars.test.ts src/shared/roleConfig.test.ts src/night3d/nightRoleRegistry.test.ts src/server/gameEngine.test.ts src/server/security.test.ts src/server/supabaseDb.test.ts src/server/voiceAccess.test.ts src/server/voiceSecurity.test.ts src/voice/voiceStateMachine.test.ts src/lobby3d/seatLayout.test.ts src/roleReveal3d/revealStateMachine.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

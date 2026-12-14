@@ -16,6 +16,48 @@ import {
 } from '../shared/types';
 
 const LEGACY_STATS_STORAGE_KEY = 'mafia_local_store_v1';
+const GUEST_PROFILE_STORAGE_KEY = 'mafia_guest_profile_v1';
+
+function loadSavedGuestProfiles(): Record<string, Profile> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(GUEST_PROFILE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<Profile> | null;
+    if (
+      parsed &&
+      typeof parsed.id === 'string' &&
+      typeof parsed.username === 'string' &&
+      typeof parsed.avatar_id === 'number'
+    ) {
+      return {
+        [parsed.id]: {
+          id: parsed.id,
+          username: parsed.username,
+          avatar_id: parsed.avatar_id,
+          is_bot: false,
+          created_at:
+            typeof parsed.created_at === 'string'
+              ? parsed.created_at
+              : new Date().toISOString(),
+        },
+      };
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return {};
+}
+
+function persistGuestProfile(profile: Profile): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(GUEST_PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 function createEphemeralInitialState(): PersistedState {
   // Clean up any legacy localStorage stats key — permanent stats live strictly on the backend database
@@ -28,7 +70,7 @@ function createEphemeralInitialState(): PersistedState {
   }
 
   return {
-    profiles: {},
+    profiles: loadSavedGuestProfiles(),
     stats: {},
     history: [],
   };
@@ -110,7 +152,9 @@ class LocalMafiaRuntime {
   }
 
   saveProfile(userId: string, username: string, avatarId: number): { profile: Profile } {
-    return { profile: this.engine.upsertProfile(userId, username, avatarId) };
+    const profile = this.engine.upsertProfile(userId, username, avatarId);
+    persistGuestProfile(profile);
+    return { profile };
   }
 
   getLeaderboard(): { leaderboard: LeaderboardEntry[] } {

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, EyeOff, Moon, Scale } from 'lucide-react';
-import { AVATAR_PRESETS, NoirAvatarArt } from '../components/Avatars';
+import { AvatarPickerGrid, resolveAvatarPreset } from '../components/Avatars';
 import { ActionButton, MafiaEmblem } from '../components/DesignSystem';
 import mafiaKeyArtUrl from '../assets/images/mafia_key_art_1797050346173.jpg';
 
@@ -254,36 +254,15 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium text-[#F2F2F2]">Select Portrait</span>
-                <span className="text-xs text-[#F1D98C]">
-                  {AVATAR_PRESETS[avatarId]?.label}
+                <span className="text-xs font-medium text-[#F5C518]">
+                  {resolveAvatarPreset(avatarId).label}
                 </span>
               </div>
-              <div className="grid grid-cols-4 sm:grid-cols-6 gap-3">
-                {AVATAR_PRESETS.map((preset) => {
-                  const selected = preset.id === avatarId;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-label={`Select avatar ${preset.label}`}
-                      aria-pressed={selected}
-                      onClick={() => setAvatarId(preset.id)}
-                      className={`group rounded-xl p-1.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] ${
-                        selected
-                          ? 'bg-[#2A151B] ring-2 ring-[#D4AF37]'
-                          : 'bg-[#1F1F26] hover:bg-[#282833] ring-1 ring-[#2B2B36]'
-                      }`}
-                    >
-                      <div className="aspect-square rounded-lg overflow-hidden">
-                        <NoirAvatarArt avatarId={preset.id} />
-                      </div>
-                      <span className="block text-[11px] text-[#A0A0AB] truncate mt-1 text-center">
-                        {preset.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              <AvatarPickerGrid
+                selectedAvatarId={avatarId}
+                onSelect={setAvatarId}
+                showLabels
+              />
             </div>
           </div>
 

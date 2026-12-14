@@ -631,8 +631,8 @@ export async function createMafiaServer(
 
   const requireAuth = createRequireAuthMiddleware(verifyToken);
 
-  // Public health check for Render monitoring (pass ?check_db=1 to probe live Supabase connectivity)
-  app.get('/api/health', async (req, res) => {
+  // Public health check for Render monitoring (rate-limited; pass ?check_db=1 to probe live Supabase connectivity)
+  app.get('/api/health', rateLimiter.middleware('publicRead'), async (req, res) => {
     const forceCheck = req.query.check_db === '1' || req.query.check_db === 'true';
     if (database?.isConfigured && forceCheck) {
       const result = await refreshDbHealth(true);
@@ -646,7 +646,7 @@ export async function createMafiaServer(
         ...(result?.missingTables && result.missingTables.length > 0
           ? { missing_tables: result.missingTables }
           : {}),
-        ...(result?.error ? { database_issue: result.error } : {}),
+        ...(result?.error && !isProduction ? { database_issue: result.error } : {}),
       });
       return;
     }

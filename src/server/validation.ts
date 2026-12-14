@@ -7,6 +7,7 @@ import {
   type RoomMember,
   type TimerPreset,
 } from '../shared/types.ts';
+import { parseAvatarId } from '../shared/avatars.ts';
 
 const ENTITY_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const ROOM_CODE_REGEX = /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/;
@@ -65,11 +66,17 @@ export function validateUsernameInput(raw: unknown): string {
 }
 
 export function validateAvatarId(raw: unknown): number {
-  const num = Number(raw ?? 0);
-  if (!Number.isInteger(num) || num < 0 || num > 11) {
-    throw new MafiaError('INVALID_TARGET', 'Avatar must be an integer between 0 and 11.');
+  if (raw === undefined || raw === null) {
+    return 0;
   }
-  return num;
+  const parsed = parseAvatarId(raw);
+  if (parsed === null) {
+    throw new MafiaError(
+      'INVALID_TARGET',
+      'Avatar must be an integer between 0 and 11 or a valid mafia_01..mafia_12 ID.',
+    );
+  }
+  return parsed;
 }
 
 export function validateTimerPreset(raw: unknown): TimerPreset | undefined {

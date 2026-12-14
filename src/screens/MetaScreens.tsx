@@ -6,7 +6,7 @@ import type {
   PlayerStats,
   Profile,
 } from '../shared/types';
-import { AVATAR_PRESETS, NoirAvatarArt, PlayerAvatar } from '../components/Avatars';
+import { AvatarPickerGrid, PlayerAvatar, resolveAvatarPreset } from '../components/Avatars';
 import { ActionButton, ROLE_META } from '../components/DesignSystem';
 import { audioEngine, type AudioSettings } from '../services/audio';
 
@@ -135,14 +135,22 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         {/* Identity Editor */}
         <form
           onSubmit={handleSave}
-          className="lg:col-span-6 bg-[#17171C] border border-[#282834] rounded-2xl p-6 space-y-5"
+          className="lg:col-span-6 bg-[#141419] border border-[#282834] rounded-2xl p-6 space-y-5 shadow-[0_14px_40px_rgba(0,0,0,0.45)]"
         >
-          <h2 className="font-display text-xl font-bold text-[#F2F2F2]">
-            Edit Alias & Portrait
-          </h2>
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between gap-3">
+              <h2 className="font-display text-xl font-bold tracking-[0.04em] uppercase text-[#F2F2F2]">
+                Edit Alias & Portrait
+              </h2>
+              <span className="text-xs font-medium text-[#F5C518]">
+                {resolveAvatarPreset(avatarId).label}
+              </span>
+            </div>
+            <div className="h-[2px] w-full max-w-[260px] rounded-full bg-gradient-to-r from-[#D91E36] via-[#B3122B] to-transparent shadow-[0_0_10px_rgba(217,30,54,0.65)]" />
+          </div>
 
           <div className="space-y-2">
-            <label htmlFor="profile-username" className="block text-sm text-[#A0A0AB]">
+            <label htmlFor="profile-username" className="block text-sm text-[#D6D6DF]">
               Username
             </label>
             <input
@@ -151,30 +159,14 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
               maxLength={20}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full h-12 px-4 rounded-xl bg-[#0E0E11] border border-[#2E2E3B] focus:border-[#D4AF37] text-[#F2F2F2] focus:outline-none"
+              className="w-full h-12 px-4 rounded-xl bg-[#0D0D11] border border-[#343444] focus:border-[#F5C518] text-[#F2F2F2] focus:outline-none transition-colors"
             />
           </div>
 
-          <div className="grid grid-cols-4 sm:grid-cols-6 gap-2.5">
-            {AVATAR_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                aria-label={`Choose avatar ${preset.label}`}
-                aria-pressed={avatarId === preset.id}
-                onClick={() => setAvatarId(preset.id)}
-                className={`rounded-xl p-1 cursor-pointer transition-all ${
-                  avatarId === preset.id
-                    ? 'ring-2 ring-[#D4AF37] bg-[#281319]'
-                    : 'bg-[#1F1F26] ring-1 ring-[#2B2B36]'
-                }`}
-              >
-                <div className="aspect-square rounded-lg overflow-hidden">
-                  <NoirAvatarArt avatarId={preset.id} />
-                </div>
-              </button>
-            ))}
-          </div>
+          <AvatarPickerGrid
+            selectedAvatarId={avatarId}
+            onSelect={setAvatarId}
+          />
 
           <ActionButton type="submit" fullWidth disabled={saving}>
             {savedNotice ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
