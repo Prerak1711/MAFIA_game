@@ -3,30 +3,208 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpolygon points='20,2 37,11 37,29 20,38 3,29 3,11' fill='%2317171C' stroke='%23D4AF37' stroke-width='2'/%3E%3Cpolygon points='20,8 31,14 31,26 20,32 9,26 9,14' fill='%23B3122B'/%3E%3C/svg%3E"
-    />
-    <title>MAFIA — Online Social Deduction</title>
+    <meta name="theme-color" content="#0E0E11" />
+    <meta name="application-name" content="MafiaG" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="canonical" href="https://mafiag.me/" />
+
+    <title>MafiaG — Free Online Multiplayer Mafia Game</title>
     <meta
       name="description"
-      content="Private-room multiplayer Mafia social deduction game for 5–15 players with secret roles, server-authoritative phases, private channels, voting, and match history."
+      content="Play Mafia online with friends in MafiaG, a free browser social deduction party game for 5–15 players with private rooms, secret roles, and voice chat."
     />
-    <meta property="og:title" content="MAFIA — Online Social Deduction" />
+
+    <!-- Open Graph / Social Share Metadata -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="MafiaG" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://mafiag.me/" />
+    <meta property="og:title" content="MafiaG — Free Online Multiplayer Mafia Game" />
     <meta
       property="og:description"
-      content="Private-room multiplayer Mafia social deduction game for 5–15 players with secret roles, server-authoritative phases, private channels, voting, and match history."
+      content="Play Mafia online with friends in MafiaG, a free browser social deduction party game for 5–15 players with private rooms, secret roles, and voice chat."
     />
+    <meta property="og:image" content="https://mafiag.me/og-image.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="MafiaG — Online Multiplayer Mafia Game set in a rain-slicked midnight alleyway"
+    />
+
+    <!-- Twitter / X Card Metadata -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:url" content="https://mafiag.me/" />
+    <meta name="twitter:title" content="MafiaG — Free Online Multiplayer Mafia Game" />
+    <meta
+      name="twitter:description"
+      content="Play Mafia online with friends in MafiaG, a free browser social deduction party game for 5–15 players with private rooms, secret roles, and voice chat."
+    />
+    <meta name="twitter:image" content="https://mafiag.me/og-image.jpg" />
+    <meta
+      name="twitter:image:alt"
+      content="MafiaG — Online Multiplayer Mafia Game set in a rain-slicked midnight alleyway"
+    />
+
+    <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Oswald:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+
+    <!-- Schema.org Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://mafiag.me/#website",
+            "name": "MafiaG",
+            "alternateName": "MAFIA",
+            "url": "https://mafiag.me/",
+            "description": "Play Mafia online with friends in MafiaG, a free browser social deduction party game for 5–15 players with private rooms, secret roles, and voice chat.",
+            "inLanguage": "en"
+          },
+          {
+            "@type": "VideoGame",
+            "@id": "https://mafiag.me/#game",
+            "name": "MafiaG",
+            "alternateName": "MafiaG Online Mafia Game",
+            "url": "https://mafiag.me/",
+            "image": "https://mafiag.me/og-image.jpg",
+            "description": "A free browser multiplayer Mafia social deduction party game for 5–15 players with private 6-character room codes, customizable secret roles, server-authoritative game phases, private chat channels, voting, and voice chat support.",
+            "genre": ["Social Deduction", "Party Game", "Strategy"],
+            "gamePlatform": "Web Browser",
+            "applicationCategory": "GameApplication",
+            "operatingSystem": "Any",
+            "playMode": ["MultiPlayer", "CoOp"],
+            "numberOfPlayers": {
+              "@type": "QuantitativeValue",
+              "minValue": 5,
+              "maxValue": 15
+            },
+            "inLanguage": "en",
+            "isAccessibleForFree": true,
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD",
+              "availability": "https://schema.org/InStock"
+            },
+            "featureList": [
+              "Private rooms with 6-character invite codes for 5–15 players",
+              "Server-authoritative secret roles: Godfather, Mafia, Detective, Doctor, and Civilian",
+              "Host-configurable role limits validated on the server",
+              "Timed Night, Morning, Discussion, Voting, and Elimination phases",
+              "Role-gated Town Square, Mafia Whisper, and Afterlife chat channels",
+              "Optional bots for solo practice or filling open seats",
+              "Match history, player stats, leaderboard, and optional Google sign-in"
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://mafiag.me/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is MafiaG?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "MafiaG is a free browser-based online multiplayer Mafia game and social deduction party game. Groups of 5 to 15 players join a private room, receive secret roles kept on the server, and compete across night actions, dawn revelations, live discussions, and voting rounds."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is MafiaG free to play in the browser?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. MafiaG runs directly in modern desktop and mobile web browsers with no download required. You can jump in immediately with a display name and portrait, or optionally sign in with Google to sync your profile, match history, and leaderboard stats."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How many players can join a MafiaG room?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Each private room supports 5 to 15 players. At least 5 players are required to start a match, and the host can add bots to fill open seats if you want to practice solo or round out a smaller group."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do I create a room and invite friends?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Select Enter the City, click Create Room, pick your timer preset and reveal-on-death setting, and share the 6-character room code or direct invite link with your friends. Friends click Join Room and enter the code to step straight into your lobby."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What roles are included in MafiaG?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "MafiaG includes five classic roles: Godfather (leads the Mafia Syndicate and appears innocent to investigations), Mafia (coordinates nightly eliminations in private chat), Detective (investigates one suspect each night), Doctor (protects another player each night without repeating consecutive targets), and Civilian (deduces the Mafia and votes by day)."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can the host customize how many Mafia, Doctors, and Detectives play?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Before starting a match, the host can adjust Mafia, Doctor, and Detective counts in the lobby within balanced server-enforced limits for your player count. At least 2 Citizens always remain, Mafia must stay fewer than half of the room, and configurations lock once the game begins."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do Town and Mafia win a match?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The Town Council wins as soon as every Mafia member (including the Godfather) is eliminated. The Mafia Syndicate wins when the number of living Mafia equals or outnumbers the living Town players."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does MafiaG support voice chat and text chat?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Matches include server-gated text channels (Town Square for day debate, private Mafia Whisper at night, and Afterlife chat for eliminated players) alongside phase-aware LiveKit voice chat when enabled on the server."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body class="bg-[#0E0E11] text-[#F2F2F2] antialiased selection:bg-[#B3122B]/40 selection:text-[#F2F2F2]">
     <div id="root"></div>
+    <noscript>
+      <main style="max-width: 820px; margin: 0 auto; padding: 48px 24px; font-family: system-ui, sans-serif; color: #F2F2F2; background: #0E0E11;">
+        <h1>MafiaG — Free Online Multiplayer Mafia Game</h1>
+        <p>
+          Play Mafia online with friends in MafiaG, a free browser social deduction party game for
+          5 to 15 players. Create a private room with a 6-character code, configure Godfather,
+          Mafia, Detective, Doctor, and Civilian roles, and play through Night actions, Dawn
+          revelations, live discussions, voting rounds, and optional voice chat.
+        </p>
+        <h2>How to Play</h2>
+        <ol>
+          <li>Create a private room and pick your timer preset.</li>
+          <li>Share the 6-character code or invite link with 5–15 friends (or add bots).</li>
+          <li>Configure Mafia, Doctor, and Detective counts inside balanced limits.</li>
+          <li>Deduce the Mafia during Day discussions and eliminate suspects by vote.</li>
+        </ol>
+        <p>Please enable JavaScript to enter MafiaG and join a live multiplayer room.</p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

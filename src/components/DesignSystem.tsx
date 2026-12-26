@@ -279,7 +279,10 @@ export const RoleCard: React.FC<RoleCardProps> = ({
           {!imgFailed ? (
             <img
               src={ROLE_ARTWORK[role]}
-              alt={meta.name}
+              alt={`${meta.name} role card — ${meta.teamLabel} in MafiaG`}
+              width={896}
+              height={1200}
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className={`absolute inset-0 w-full h-full object-cover scale-[1.12] ${

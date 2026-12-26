@@ -62,8 +62,8 @@ export const NoirAvatarArt: React.FC<NoirAvatarArtProps> = ({
   return (
     <img
       src={activeSrc}
-      alt={preset.label}
-      loading="eager"
+      alt={`${preset.label} — MafiaG player portrait`}
+      loading="lazy"
       decoding="async"
       draggable={false}
       onError={() => {

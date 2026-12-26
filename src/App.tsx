@@ -21,6 +21,7 @@ import {
   type ReactionBroadcast,
   type TimerPreset,
 } from './shared/types';
+import { resolveRobotsDirective } from './shared/seo';
 import {
   MafiaRealtimeClient,
   detectTransportMode,
@@ -496,6 +497,14 @@ export default function App() {
       document.body.dataset.state = 'menu';
     }
   }, [activeGame, activeRoom, view]);
+
+  // Prevent search indexing of private invite (?join=) or autostart query links
+  useEffect(() => {
+    const robotsMeta = document.querySelector('meta[name="robots"]');
+    if (robotsMeta) {
+      robotsMeta.setAttribute('content', resolveRobotsDirective(window.location.search));
+    }
+  }, []);
 
   const handleEnterFromSplash = () => {
     if (activeRoom) {

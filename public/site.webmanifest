@@ -1,0 +1,27 @@
+{
+  "name": "MafiaG — Online Multiplayer Mafia Game",
+  "short_name": "MafiaG",
+  "description": "Free browser multiplayer Mafia social deduction game for 5–15 players with private room codes, secret roles, real-time chat, voting, and voice support.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0E0E11",
+  "theme_color": "#0E0E11",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

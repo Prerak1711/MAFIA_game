@@ -23,6 +23,10 @@
 }
 
 @layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
   html,
   body {
     background-color: #0E0E11;
@@ -137,6 +141,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   .animate-gold-shimmer,
   .animate-ash-dissolve,
   .animate-fade-slide,

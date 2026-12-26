@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /ws
+Disallow: /*?join=
+Disallow: /*?autostart=
+
+Sitemap: https://mafiag.me/sitemap.xml

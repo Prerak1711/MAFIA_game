@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, ChevronLeft, ChevronRight, EyeOff, Moon, Scale } from 'lucide-react';
+import { ArrowDown, ArrowRight, ChevronLeft, ChevronRight, EyeOff, Moon, Scale } from 'lucide-react';
 import { AvatarPickerGrid, resolveAvatarPreset } from '../components/Avatars';
 import { ActionButton, MafiaEmblem } from '../components/DesignSystem';
+import { LandingSeoContent } from '../components/LandingSeoContent';
 import mafiaKeyArtUrl from '../assets/images/mafia_key_art_1797050346173.jpg';
 
 const KEY_ART_URL = mafiaKeyArtUrl;
@@ -18,7 +19,17 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onEnter, loading = f
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
         const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          tag === 'BUTTON' ||
+          tag === 'A' ||
+          tag === 'SUMMARY' ||
+          tag === 'DETAILS'
+        ) {
+          return;
+        }
         e.preventDefault();
         onEnter();
       }
@@ -28,58 +39,99 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onEnter, loading = f
   }, [onEnter]);
 
   return (
-    <main className="relative min-h-screen w-full overflow-hidden bg-[#0E0E11] flex flex-col justify-between">
-      {/* Full-bleed neo-noir key art backdrop */}
-      {!imgError ? (
-        <img
-          src={KEY_ART_URL}
-          alt="Rain-slicked midnight alleyway under a crescent moon"
-          referrerPolicy="no-referrer"
-          onError={() => setImgError(true)}
-          className="absolute inset-0 w-full h-full object-cover object-center"
-        />
-      ) : (
-        <div className="absolute inset-0 bg-gradient-to-br from-[#1A0D12] via-[#0E0E11] to-[#080B14]" />
-      )}
+    <main className="w-full bg-[#0E0E11] text-[#F2F2F2]">
+      {/* Above-the-fold cinematic hero (unchanged viewport composition) */}
+      <div className="relative min-h-screen w-full overflow-hidden flex flex-col justify-between">
+        {/* Full-bleed neo-noir key art backdrop */}
+        {!imgError ? (
+          <img
+            src={KEY_ART_URL}
+            alt="MafiaG online multiplayer Mafia game — rain-slicked midnight alleyway under a crescent moon"
+            width={1376}
+            height={768}
+            fetchPriority="high"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setImgError(true)}
+            className="absolute inset-0 w-full h-full object-cover object-center"
+          />
+        ) : (
+          <div className="absolute inset-0 bg-gradient-to-br from-[#1A0D12] via-[#0E0E11] to-[#080B14]" />
+        )}
 
-      {/* Calm negative-space scrim on left 55% so typography stays effortlessly legible */}
-      <div className="absolute inset-0 bg-gradient-to-r from-[#0A0A0E] via-[#0A0A0E]/82 to-transparent" />
-      <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0E] via-transparent to-[#0A0A0E]/50" />
+        {/* Calm negative-space scrim on left 55% so typography stays effortlessly legible */}
+        <div className="absolute inset-0 bg-gradient-to-r from-[#0A0A0E] via-[#0A0A0E]/82 to-transparent" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0E] via-transparent to-[#0A0A0E]/50" />
 
-      <div className="relative z-10 px-6 sm:px-12 pt-8">
-        <MafiaEmblem compact />
+        <header className="relative z-10 px-6 sm:px-12 pt-8 flex items-center justify-between gap-4">
+          <MafiaEmblem compact />
+          <nav
+            aria-label="Guide sections"
+            className="hidden sm:flex items-center gap-6 pr-36 text-xs font-medium text-[#C7C7D2]"
+          >
+            <a href="#about" className="hover:text-[#F1D98C] transition-colors">
+              About
+            </a>
+            <a href="#how-to-play" className="hover:text-[#F1D98C] transition-colors">
+              How to Play
+            </a>
+            <a href="#roles" className="hover:text-[#F1D98C] transition-colors">
+              Roles
+            </a>
+            <a href="#faq" className="hover:text-[#F1D98C] transition-colors">
+              FAQ
+            </a>
+          </nav>
+        </header>
+
+        {/* Left-third anchored hero lockup */}
+        <section
+          aria-labelledby="hero-heading"
+          className="relative z-10 px-6 sm:px-12 py-12 max-w-2xl space-y-6"
+        >
+          <div className="space-y-4">
+            <h1
+              id="hero-heading"
+              className="font-display text-4xl sm:text-6xl font-bold tracking-[0.08em] text-[#F2F2F2] leading-[1.08]"
+            >
+              Trust No One After Dark.
+            </h1>
+            <p className="text-base sm:text-lg text-[#C7C7D2] max-w-lg leading-relaxed">
+              MafiaG is a free browser multiplayer Mafia game for 5 to 15 players. Create a private
+              room, play with friends, and survive secret night plots, dawn revelations, and
+              decisive votes.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 pt-2">
+            <ActionButton
+              data-start="true"
+              disabled={loading}
+              onClick={onEnter}
+              className="px-8 text-base"
+            >
+              {loading ? 'Restoring Session…' : 'Enter the City'}
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </ActionButton>
+            <a
+              href="#how-to-play"
+              className="inline-flex items-center gap-2 min-h-[52px] px-5 py-3 rounded-[14px] text-sm font-semibold text-[#F1D98C] bg-[#17171C]/75 hover:bg-[#1F1F26] border border-[#D4AF37]/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37]"
+            >
+              How to Play
+              <ArrowDown className="w-4 h-4" aria-hidden="true" />
+            </a>
+          </div>
+        </section>
+
+        {/* Clean flat control hint in bottom safe margin */}
+        <div className="relative z-10 px-6 sm:px-12 pb-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#A0A0AB]">
+          <span>Press Enter or Space to begin · 5–15 Players · Private 6-Char Room Codes</span>
+          <span>Godfather · Mafia · Detective · Doctor · Civilian</span>
+        </div>
       </div>
 
-      {/* Left-third anchored hero lockup */}
-      <section className="relative z-10 px-6 sm:px-12 py-12 max-w-2xl space-y-6">
-        <div className="space-y-4">
-          <h1 className="font-display text-4xl sm:text-6xl font-bold tracking-[0.08em] text-[#F2F2F2] leading-[1.08]">
-            Trust No One After Dark.
-          </h1>
-          <p className="text-base sm:text-lg text-[#C7C7D2] max-w-lg leading-relaxed">
-            Private-room social deduction for 5 to 15 players. Secret roles stay locked on the
-            server while the city cycles through night plots, dawn revelations, and decisive votes.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-4 pt-2">
-          <ActionButton
-            data-start="true"
-            disabled={loading}
-            onClick={onEnter}
-            className="px-8 text-base"
-          >
-            {loading ? 'Restoring Session…' : 'Enter the City'}
-            <ArrowRight className="w-4 h-4" />
-          </ActionButton>
-        </div>
-      </section>
-
-      {/* Clean flat control hint in bottom safe margin */}
-      <footer className="relative z-10 px-6 sm:px-12 pb-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#A0A0AB]">
-        <span>Press Enter or Space to begin · 5–15 Players · Private 6-Char Room Codes</span>
-        <span>Godfather · Mafia · Detective · Doctor · Civilian</span>
-      </footer>
+      {/* Below-the-fold public guide for visitors & search engines */}
+      <LandingSeoContent onEnter={onEnter} loading={loading} />
     </main>
   );
 };
