@@ -2,11 +2,11 @@ import { getRoleLimitsForPlayerCount } from './roleConfig';
 
 export const SEO_CONFIG = {
   siteName: 'MafiaG',
-  canonicalUrl: 'https://mafiag.me/',
+  canonicalUrl: 'https://www.mafiag.me/',
   title: 'MafiaG — Free Online Multiplayer Mafia Game',
   description:
     'Play Mafia online with friends in MafiaG, a free browser social deduction party game for 5–15 players with private rooms, secret roles, and voice chat.',
-  ogImageUrl: 'https://mafiag.me/og-image.jpg',
+  ogImageUrl: 'https://www.mafiag.me/og-image.jpg',
   ogImageWidth: 1200,
   ogImageHeight: 630,
   ogImageAlt: 'MafiaG — Online Multiplayer Mafia Game set in a rain-slicked midnight alleyway',

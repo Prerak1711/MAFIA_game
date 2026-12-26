@@ -5,4 +5,4 @@ Disallow: /ws
 Disallow: /*?join=
 Disallow: /*?autostart=
 
-Sitemap: https://mafiag.me/sitemap.xml
+Sitemap: https://www.mafiag.me/sitemap.xml

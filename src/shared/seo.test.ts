@@ -14,9 +14,9 @@ import { getRoleLimitsForPlayerCount } from './roleConfig';
 
 const ROOT_DIR = process.cwd();
 
-test('SEO metadata uses canonical mafiag.me domain and SERP-safe lengths', () => {
-  assert.equal(SEO_CONFIG.canonicalUrl, 'https://mafiag.me/');
-  assert.equal(SEO_CONFIG.ogImageUrl, 'https://mafiag.me/og-image.jpg');
+test('SEO metadata uses canonical www.mafiag.me domain and SERP-safe lengths', () => {
+  assert.equal(SEO_CONFIG.canonicalUrl, 'https://www.mafiag.me/');
+  assert.equal(SEO_CONFIG.ogImageUrl, 'https://www.mafiag.me/og-image.jpg');
   assert.ok(
     SEO_CONFIG.title.length >= 30 && SEO_CONFIG.title.length <= 60,
     `Title length ${SEO_CONFIG.title.length} should be 30–60 characters`
