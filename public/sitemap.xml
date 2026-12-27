@@ -2,8 +2,20 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://www.mafiag.me/</loc>
-    <lastmod>2026-12-26</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://www.mafiag.me/play-mafia-online</loc>
+  </url>
+  <url>
+    <loc>https://www.mafiag.me/mafia-game-with-friends</loc>
+  </url>
+  <url>
+    <loc>https://www.mafiag.me/how-to-play-mafia</loc>
+  </url>
+  <url>
+    <loc>https://www.mafiag.me/mafia-game-roles</loc>
+  </url>
+  <url>
+    <loc>https://www.mafiag.me/online-social-deduction-games</loc>
   </url>
 </urlset>

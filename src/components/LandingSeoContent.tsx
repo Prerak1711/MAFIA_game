@@ -19,7 +19,7 @@ interface LandingSeoContentProps {
   loading?: boolean;
 }
 
-const ROLE_ORDER = ['godfather', 'mafia', 'detective', 'doctor', 'civilian'] as const;
+const ROLE_ORDER = ['godfather', 'mafia', 'detective', 'doctor', 'civilian', 'jester'] as const;
 
 export const LandingSeoContent: React.FC<LandingSeoContentProps> = ({
   onEnter,
@@ -150,7 +150,8 @@ export const LandingSeoContent: React.FC<LandingSeoContentProps> = ({
                   and the Godfather are eliminated. The{' '}
                   <strong className="text-[#F2F2F2]">Mafia Syndicate</strong> wins when living Mafia
                   equal or outnumber living Town players. Strict plurality eliminates during voting;
-                  ties spare everyone.
+                  ties spare everyone. A neutral <strong className="text-[#F2F2F2]">Jester</strong> wins alone
+                  if voted out by day.
                 </p>
               </div>
             </div>
@@ -173,15 +174,16 @@ export const LandingSeoContent: React.FC<LandingSeoContentProps> = ({
               id="roles-heading"
               className="font-display text-3xl sm:text-4xl font-bold text-[#F2F2F2]"
             >
-              The Five MafiaG Roles
+              The Six MafiaG Roles
             </h2>
             <p className="text-sm sm:text-base text-[#A0A0AB] leading-relaxed">
               Every role shapes night strategy and daytime deduction. In matches with two or more
-              Mafia, one Mafia slot automatically becomes the Godfather.
+              Mafia, one Mafia slot automatically becomes the Godfather. Read the{' '}
+              <a href="/mafia-game-roles" className="underline text-[#F1D98C]">full role guide</a>.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {ROLE_ORDER.map((role) => {
               const meta = ROLE_META[role];
               return (
@@ -337,6 +339,11 @@ export const LandingSeoContent: React.FC<LandingSeoContentProps> = ({
             aria-label="Page sections"
             className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-[#A0A0AB]"
           >
+            <a href="/play-mafia-online" className="hover:text-[#F1D98C] transition-colors">Play online</a>
+            <a href="/mafia-game-with-friends" className="hover:text-[#F1D98C] transition-colors">With friends</a>
+            <a href="/how-to-play-mafia" className="hover:text-[#F1D98C] transition-colors">Rules</a>
+            <a href="/mafia-game-roles" className="hover:text-[#F1D98C] transition-colors">Role guide</a>
+            <a href="/online-social-deduction-games" className="hover:text-[#F1D98C] transition-colors">Social deduction</a>
             <a href="#about" className="hover:text-[#F1D98C] transition-colors">
               About
             </a>

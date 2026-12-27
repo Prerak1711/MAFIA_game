@@ -1221,9 +1221,20 @@ export async function createMafiaServer(
       const distDir = path.resolve(process.cwd(), 'dist');
       const indexHtmlPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtmlPath)) {
-        app.use(express.static(distDir));
-        app.get('*', (_req, res) => {
-          res.sendFile(indexHtmlPath);
+        app.get('/404', (_req, res) => {
+          res.status(404).sendFile(path.join(distDir, '404.html'));
+        });
+        // Match Vercel cleanUrls: one address per page
+        app.get(/^\/([a-z-]+)(\.html|\/)$/, (req, res, next) => {
+          const slug = req.params[0];
+          if (!fs.existsSync(path.join(distDir, `${slug}.html`))) return next();
+          const query = req.originalUrl.slice(req.path.length);
+          res.redirect(308, (slug === 'index' ? '/' : `/${slug}`) + query);
+        });
+        app.use(express.static(distDir, { extensions: ['html'], redirect: false }));
+        app.get('*', (req, res) => {
+          if (req.path === '/') return res.sendFile(indexHtmlPath);
+          res.status(404).sendFile(path.join(distDir, '404.html'));
         });
       } else {
         app.get('/', (_req, res) => {
