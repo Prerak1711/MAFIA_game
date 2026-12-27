@@ -4,6 +4,7 @@ import type { ChatChannel, ChatMessage, Role } from '../shared/types';
 import { PlayerAvatar } from './Avatars';
 import { audioEngine } from '../services/audio';
 import roleGodfatherImg from '../assets/images/role_godfather_1797050348052.jpg';
+import roleMafiaImg from '../assets/images/role_mafia_enforcer_1798343644687.jpg';
 import roleDetectiveImg from '../assets/images/role_detective_1797050349428.jpg';
 import roleDoctorImg from '../assets/images/role_doctor_1797050350084.jpg';
 import roleCivilianImg from '../assets/images/role_civilian_1797050349797.jpg';
@@ -12,7 +13,7 @@ import roleJesterImg from '../assets/images/role_jester_portrait_1798291960344.j
 // Generated noir role portrait assets (bundled via Vite static imports)
 export const ROLE_ARTWORK: Record<Role, string> = {
   godfather: roleGodfatherImg,
-  mafia: roleGodfatherImg,
+  mafia: roleMafiaImg,
   detective: roleDetectiveImg,
   doctor: roleDoctorImg,
   civilian: roleCivilianImg,
@@ -297,9 +298,7 @@ export const RoleCard: React.FC<RoleCardProps> = ({
               decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className={`absolute inset-0 w-full h-full object-cover scale-[1.12] ${
-                role === 'mafia' ? 'hue-rotate-[-10deg] contrast-110' : ''
-              }`}
+              className="absolute inset-0 w-full h-full object-cover scale-[1.12]"
             />
           ) : (
             <div className="absolute inset-0 bg-gradient-to-b from-[#25141A] to-[#0E0E11] flex items-center justify-center">

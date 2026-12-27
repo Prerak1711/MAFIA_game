@@ -126,7 +126,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onEnter, loading = f
         {/* Clean flat control hint in bottom safe margin */}
         <div className="relative z-10 px-6 sm:px-12 pb-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#A0A0AB]">
           <span>Press Enter or Space to begin · 5–15 Players · Private 6-Char Room Codes</span>
-          <span>Godfather · Mafia · Detective · Doctor · Civilian</span>
+          <span>Godfather · Mafia · Detective · Doctor · Civilian · Jester</span>
         </div>
       </div>
 

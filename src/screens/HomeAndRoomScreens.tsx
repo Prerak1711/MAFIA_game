@@ -152,17 +152,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <div className="lg:col-span-7 bg-[#17171C] border border-[#282834] rounded-2xl p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="font-display text-lg font-bold text-[#F2F2F2]">
-              The Five Roles
+              The Six Roles
             </h3>
             <span className="text-xs text-[#A0A0AB]">Balanced for 5–15 players</span>
           </div>
           <div className="divide-y divide-[#252530]">
-            {(['godfather', 'mafia', 'detective', 'doctor', 'civilian'] as const).map((role) => (
+            {(['godfather', 'mafia', 'detective', 'doctor', 'civilian', 'jester'] as const).map((role) => (
               <div key={role} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-4">
                 <div>
                   <p className="text-sm font-semibold text-[#F2F2F2]">
                     {ROLE_META[role].name}
-                    <span className="text-xs font-normal text-[#A0A0AB] ml-2">
+                    <span
+                      className={`text-xs font-normal ml-2 ${
+                        role === 'jester' ? 'text-[#C084FC]' : 'text-[#A0A0AB]'
+                      }`}
+                    >
                       · {ROLE_META[role].teamLabel}
                     </span>
                   </p>
@@ -214,7 +218,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
           <div className="pt-4 border-t border-[#252530] text-xs text-[#A0A0AB]">
             Win condition: Town wins when all Mafia fall; Mafia wins when alive Mafia equal or
-            outnumber alive Town.
+            outnumber alive Town. Optional Jester wins alone if voted out by day.
           </div>
         </div>
       </section>
