@@ -82,11 +82,18 @@
             "url": "https://www.mafiag.me/",
             "image": "https://www.mafiag.me/og-image.jpg",
             "description": "A free browser multiplayer Mafia social deduction party game for 5–15 players with private 6-character room codes, customizable secret roles, server-authoritative game phases, private chat channels, voting, and voice chat support.",
-            "genre": ["Social Deduction", "Party Game", "Strategy"],
+            "genre": [
+              "Social Deduction",
+              "Party Game",
+              "Strategy"
+            ],
             "gamePlatform": "Web Browser",
             "applicationCategory": "GameApplication",
             "operatingSystem": "Any",
-            "playMode": ["MultiPlayer", "CoOp"],
+            "playMode": [
+              "MultiPlayer",
+              "CoOp"
+            ],
             "numberOfPlayers": {
               "@type": "QuantitativeValue",
               "minValue": 5,
@@ -102,7 +109,8 @@
             },
             "featureList": [
               "Private rooms with 6-character invite codes for 5–15 players",
-              "Server-authoritative secret roles: Godfather, Mafia, Detective, Doctor, and Civilian",
+              "Public room discovery for signed-in players",
+              "Server-authoritative secret roles: Godfather, Mafia, Detective, Doctor, Civilian, and optional neutral Jester",
               "Host-configurable role limits validated on the server",
               "Timed Night, Morning, Discussion, Voting, and Elimination phases",
               "Role-gated Town Square, Mafia Whisper, and Afterlife chat channels",
@@ -119,7 +127,7 @@
                 "name": "What is MafiaG?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "MafiaG is a free browser-based online multiplayer Mafia game and social deduction party game. Groups of 5 to 15 players join a private room, receive secret roles kept on the server, and compete across night actions, dawn revelations, live discussions, and voting rounds."
+                  "text": "MafiaG is a free browser-based online multiplayer Mafia game and social deduction party game. Groups of 5 to 15 players join a private or public room, receive secret roles kept on the server, and compete across night actions, dawn revelations, live discussions, and voting rounds."
                 }
               },
               {
@@ -127,7 +135,7 @@
                 "name": "Is MafiaG free to play in the browser?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. MafiaG runs directly in modern desktop and mobile web browsers with no download required. You can jump in immediately with a display name and portrait, or optionally sign in with Google to sync your profile, match history, and leaderboard stats."
+                  "text": "Yes. MafiaG runs directly in modern desktop and mobile web browsers with no download required. You can try the Quick Solo Lobby with bots as a guest. Creating or joining an online multiplayer room requires Google sign-in."
                 }
               },
               {
@@ -135,7 +143,7 @@
                 "name": "How many players can join a MafiaG room?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Each private room supports 5 to 15 players. At least 5 players are required to start a match, and the host can add bots to fill open seats if you want to practice solo or round out a smaller group."
+                  "text": "Each room supports 5 to 15 players. At least 5 players are required to start a match, and the host can add bots to fill open seats if you want to practice solo or round out a smaller group."
                 }
               },
               {
@@ -143,7 +151,7 @@
                 "name": "How do I create a room and invite friends?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Select Enter the City, click Create Room, pick your timer preset and reveal-on-death setting, and share the 6-character room code or direct invite link with your friends. Friends click Join Room and enter the code to step straight into your lobby."
+                  "text": "Select Enter the City, sign in with Google, click Create Room, pick your timer preset and reveal-on-death setting, and share the 6-character room code or direct invite link with your friends. Friends sign in with Google, click Join Room and enter the code. Hosts can instead make a room Public so signed-in players find it under Browse Rooms."
                 }
               },
               {
@@ -151,7 +159,7 @@
                 "name": "What roles are included in MafiaG?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "MafiaG includes five classic roles: Godfather (leads the Mafia Syndicate and appears innocent to investigations), Mafia (coordinates nightly eliminations in private chat), Detective (investigates one suspect each night), Doctor (protects another player each night without repeating consecutive targets), and Civilian (deduces the Mafia and votes by day)."
+                  "text": "MafiaG includes six roles: Godfather (leads the Mafia Syndicate and appears innocent to investigations), Mafia (coordinates nightly eliminations in private chat), Detective (investigates one suspect each night), Doctor (protects another player each night without repeating consecutive targets), Civilian (deduces the Mafia and votes by day), and an optional neutral Jester (wins individually if voted out during the day)."
                 }
               },
               {
@@ -167,7 +175,7 @@
                 "name": "How do Town and Mafia win a match?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "The Town Council wins as soon as every Mafia member (including the Godfather) is eliminated. The Mafia Syndicate wins when the number of living Mafia equals or outnumbers the living Town players."
+                  "text": "The Town Council wins as soon as every Mafia member (including the Godfather) is eliminated. The Mafia Syndicate wins when the number of living Mafia equals or outnumbers the living Town players. A neutral Jester wins individually if eliminated by daytime vote, and the match continues."
                 }
               },
               {
@@ -192,12 +200,12 @@
         <p>
           Play Mafia online with friends in MafiaG, a free browser social deduction party game for
           5 to 15 players. Create a private room with a 6-character code, configure Godfather,
-          Mafia, Detective, Doctor, and Civilian roles, and play through Night actions, Dawn
+          Mafia, Detective, Doctor, Civilian, and optional neutral Jester roles, and play through Night actions, Dawn
           revelations, live discussions, voting rounds, and optional voice chat.
         </p>
         <h2>How to Play</h2>
         <ol>
-          <li>Create a private room and pick your timer preset.</li>
+          <li>Sign in with Google, create a room and pick your timer preset.</li>
           <li>Share the 6-character code or invite link with 5–15 friends (or add bots).</li>
           <li>Configure Mafia, Doctor, and Detective counts inside balanced limits.</li>
           <li>Deduce the Mafia during Day discussions and eliminate suspects by vote.</li>

@@ -85,7 +85,7 @@ test('public/sitemap.xml and public/robots.txt are valid and exclude private roo
   assert.ok(sitemap.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
   assert.ok(sitemap.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'));
   const locs = [...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1]);
-  assert.deepEqual(locs, [SEO_CONFIG.canonicalUrl]);
+  assert.deepEqual(locs, ['', 'play-mafia-online', 'mafia-game-with-friends', 'how-to-play-mafia', 'mafia-game-roles', 'online-social-deduction-games'].map((slug) => SEO_CONFIG.canonicalUrl + slug));
   assert.ok(!sitemap.includes('?join='));
   assert.ok(!sitemap.includes('?autostart='));
 
