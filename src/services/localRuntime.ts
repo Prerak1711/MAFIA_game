@@ -10,8 +10,11 @@ import {
   type NightActionKind,
   type PlayerStats,
   type Profile,
+  type PublicRoomSummary,
   type ReactionBroadcast,
   type RoleConfig,
+  type RoomSettings,
+  type RoomVisibility,
   type TimerPreset,
 } from '../shared/types';
 
@@ -166,17 +169,29 @@ class LocalMafiaRuntime {
     return { snapshot: this.engine.getClientSnapshot(null, userId) };
   }
 
+  listPublicRooms(): { rooms: PublicRoomSummary[]; server_time: number } {
+    this.ensureTicker();
+    return {
+      rooms: this.engine.listPublicRooms(),
+      server_time: Date.now(),
+    };
+  }
+
   createRoom(
     userId: string,
     timerPreset: TimerPreset,
     revealRoleOnDeath: boolean,
     roleConfig?: RoleConfig,
+    visibility: RoomVisibility = 'private',
+    enabledRoles?: Partial<RoomSettings['enabled_roles']>,
   ): { snapshot: ClientGameSnapshot } {
     this.ensureTicker();
     const room = this.engine.createRoom(userId, {
       timer_preset: timerPreset,
       reveal_role_on_death: revealRoleOnDeath,
       role_config: roleConfig,
+      enabled_roles: enabledRoles,
+      visibility,
     });
     return { snapshot: this.engine.getClientSnapshot(room.id, userId) };
   }
@@ -185,6 +200,21 @@ class LocalMafiaRuntime {
     this.ensureTicker();
     const room = this.engine.joinRoom(userId, code);
     return { snapshot: this.engine.getClientSnapshot(room.id, userId) };
+  }
+
+  joinPublicRoom(userId: string, roomId: string): { snapshot: ClientGameSnapshot } {
+    this.ensureTicker();
+    const room = this.engine.joinPublicRoom(userId, roomId);
+    return { snapshot: this.engine.getClientSnapshot(room.id, userId) };
+  }
+
+  updateRoomVisibility(
+    userId: string,
+    roomId: string,
+    visibility: RoomVisibility
+  ): { snapshot: ClientGameSnapshot } {
+    this.engine.updateRoomVisibility(roomId, userId, visibility);
+    return { snapshot: this.engine.getClientSnapshot(roomId, userId) };
   }
 
   leaveRoom(userId: string, roomId: string): { ok: boolean } {
@@ -216,6 +246,8 @@ class LocalMafiaRuntime {
       timer_preset?: TimerPreset;
       reveal_role_on_death?: boolean;
       role_config?: RoleConfig;
+      enabled_roles?: Partial<RoomSettings['enabled_roles']>;
+      visibility?: RoomVisibility;
     }
   ): { snapshot: ClientGameSnapshot } {
     this.engine.updateRoomSettings(roomId, userId, patch);

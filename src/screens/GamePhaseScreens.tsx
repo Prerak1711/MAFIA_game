@@ -8,6 +8,7 @@ import {
   Search,
   Shield,
   Skull,
+  Sparkles,
   Sun,
   Trophy,
 } from 'lucide-react';
@@ -16,6 +17,7 @@ import type {
   ChatMessage,
   ClientGameSnapshot,
   EliminationPayload,
+  JesterVictoryPayload,
   NightActionKind,
   NightResultPayload,
   ReactionBroadcast,
@@ -508,13 +510,18 @@ export const EliminationScreen: React.FC<PhaseCommonProps> = ({
   const elimEvent = [...game.events]
     .reverse()
     .find((e) => e.type === 'elimination' && e.day === day);
+  const jesterEvent = [...game.events]
+    .reverse()
+    .find((e) => e.type === 'jester_victory' && e.day === day);
 
   const tallyPayload = tallyEvent?.payload as VoteTallyPayload | undefined;
   const elimPayload = elimEvent?.payload as EliminationPayload | undefined;
+  const jesterPayload = jesterEvent?.payload as JesterVictoryPayload | undefined;
 
   const eliminatedPlayer = elimPayload?.eliminated_user_id
     ? game.players.find((p) => p.user_id === elimPayload.eliminated_user_id)
     : null;
+  const isJesterElimination = elimPayload?.revealed_role === 'jester';
 
   const totalVotes = Math.max(
     1,
@@ -557,9 +564,36 @@ export const EliminationScreen: React.FC<PhaseCommonProps> = ({
           />
         </div>
 
+        {/* Individual Jester Victory Announcement Banner (Match Continues) */}
+        {jesterPayload && (
+          <div
+            role="status"
+            data-testid="jester-victory-banner"
+            className="rounded-2xl border border-[#A855F7]/80 bg-gradient-to-r from-[#1E0F2E] via-[#2A1440] to-[#1E0F2E] p-5 sm:p-6 text-center space-y-2 shadow-[0_0_32px_rgba(168,85,247,0.28)]"
+          >
+            <div className="inline-flex items-center justify-center gap-2 text-[#E9D5FF]">
+              <Sparkles className="w-5 h-5 text-[#F1D98C]" />
+              <span className="text-xs font-semibold tracking-wider uppercase text-[#F1D98C]">
+                Individual Victory
+              </span>
+              <Sparkles className="w-5 h-5 text-[#F1D98C]" />
+            </div>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-wide text-[#F3E8FF]">
+              THE JESTER HAS FOOLED THE TOWN!
+            </h2>
+            <p className="text-sm text-[#D8B4FE]">
+              {jesterPayload.username} claimed victory by deception — the match continues for the remaining players.
+            </p>
+          </div>
+        )}
+
         {/* Eliminated Player Ash-Dissolve Showcase */}
         {eliminatedPlayer && (
-          <div className="flex flex-col sm:flex-row items-center gap-6 p-6 rounded-2xl bg-[#111116] border border-[#B3122B]/60">
+          <div
+            className={`flex flex-col sm:flex-row items-center gap-6 p-6 rounded-2xl bg-[#111116] border ${
+              isJesterElimination ? 'border-[#A855F7]/70' : 'border-[#B3122B]/60'
+            }`}
+          >
             <PlayerAvatar
               avatarId={eliminatedPlayer.avatar_id}
               username={eliminatedPlayer.username}
@@ -569,7 +603,11 @@ export const EliminationScreen: React.FC<PhaseCommonProps> = ({
             />
             <div className="text-center sm:text-left space-y-1.5">
               <p className="text-xs text-[#A0A0AB]">True Identity Revealed</p>
-              <h2 className="font-display text-3xl font-bold text-[#E0243F]">
+              <h2
+                className={`font-display text-3xl font-bold ${
+                  isJesterElimination ? 'text-[#C084FC]' : 'text-[#E0243F]'
+                }`}
+              >
                 {elimPayload?.revealed_role
                   ? ROLE_META[elimPayload.revealed_role].name
                   : 'Unknown'}
@@ -650,10 +688,22 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
   const game = snapshot.game!;
   const myRole = snapshot.my_role;
   const winner = game.winner ?? 'town';
-  const didIWin = myRole ? myRole.team === winner : false;
+  const isJesterWinner = Boolean(game.jester_winner_user_id);
+  const jesterWinnerPlayer = game.jester_winner_user_id
+    ? game.players.find((p) => p.user_id === game.jester_winner_user_id) ?? null
+    : null;
+  const didIWin = myRole
+    ? myRole.role === 'jester'
+      ? game.jester_winner_user_id === currentUserId
+      : myRole.team === winner
+    : false;
 
   const timelineEvents = game.events.filter(
-    (e) => e.type === 'night_result' || e.type === 'elimination' || e.type === 'game_over'
+    (e) =>
+      e.type === 'night_result' ||
+      e.type === 'elimination' ||
+      e.type === 'jester_victory' ||
+      e.type === 'game_over'
   );
 
   return (
@@ -673,7 +723,13 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
             }`}
           />
           <p className="text-xs tracking-wide text-[#F1D98C]">
-            {didIWin ? 'Your Faction Prevailed' : 'Match Concluded'}
+            {myRole?.role === 'jester'
+              ? didIWin
+                ? 'Individual Victory — You Fooled the Town'
+                : 'Your Deception Fell Short'
+              : didIWin
+              ? 'Your Faction Prevailed'
+              : 'Match Concluded'}
           </p>
           <h1 className="font-display text-4xl sm:text-5xl font-bold text-[#F2F2F2]">
             {winner === 'town' ? 'TOWN VICTORY' : 'MAFIA VICTORY'}
@@ -683,6 +739,16 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
               ? 'Every member of the Mafia Syndicate has been exposed and eliminated.'
               : 'The Mafia Syndicate seized control of the city under cover of darkness.'}
           </p>
+
+          {isJesterWinner && (
+            <div className="inline-flex flex-wrap items-center justify-center gap-2 mx-auto px-4 py-2 rounded-xl border border-[#A855F7]/70 bg-[#241236] text-xs sm:text-sm text-[#E9D5FF]">
+              <Sparkles className="w-4 h-4 text-[#F1D98C] shrink-0" />
+              <span className="font-semibold">THE JESTER HAS FOOLED THE TOWN!</span>
+              {jesterWinnerPlayer && (
+                <span className="text-[#C084FC]">— {jesterWinnerPlayer.username}</span>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-center gap-4 pt-3">
             <ActionButton
@@ -716,10 +782,14 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
               {game.players.map((p) => {
                 const role = p.revealed_role ?? 'civilian';
                 const isMafia = role === 'mafia' || role === 'godfather';
+                const isJester = role === 'jester';
+                const wonAsJester = isJester && game.jester_winner_user_id === p.user_id;
                 return (
                   <div
                     key={p.user_id}
-                    className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#1F1F26] border border-[#2C2C38]"
+                    className={`flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#1F1F26] border ${
+                      wonAsJester ? 'border-[#A855F7]/70' : 'border-[#2C2C38]'
+                    }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <PlayerAvatar
@@ -735,10 +805,15 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                         </p>
                         <p
                           className={`text-xs font-semibold ${
-                            isMafia ? 'text-[#E0243F]' : 'text-[#F1D98C]'
+                            isMafia
+                              ? 'text-[#E0243F]'
+                              : isJester
+                              ? 'text-[#C084FC]'
+                              : 'text-[#F1D98C]'
                           }`}
                         >
                           {ROLE_META[role].name}
+                          {wonAsJester ? ' · Fooled the Town' : ''}
                         </p>
                       </div>
                     </div>
@@ -777,6 +852,9 @@ export const ResultsScreen: React.FC<ResultsScreenProps> = ({
                         p.revealed_role ? ` (${ROLE_META[p.revealed_role].name})` : ''
                       }.`
                     : `Day ${ev.day}: No consensus — nobody eliminated.`;
+                } else if (ev.type === 'jester_victory') {
+                  const p = ev.payload as JesterVictoryPayload;
+                  text = `Day ${ev.day}: THE JESTER HAS FOOLED THE TOWN! (${p.username} won individually)`;
                 } else if (ev.type === 'game_over') {
                   text =
                     winner === 'town'

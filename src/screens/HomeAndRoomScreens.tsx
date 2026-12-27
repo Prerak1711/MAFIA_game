@@ -4,7 +4,9 @@ import {
   Bot,
   Check,
   Copy,
+  Globe,
   KeyRound,
+  Lock,
   LogOut,
   Play,
   Plus,
@@ -21,6 +23,8 @@ import {
   type RoleConfig,
   type Room,
   type RoomMember,
+  type RoomSettings,
+  type RoomVisibility,
   type TimerPreset,
 } from '../shared/types';
 import { PlayerAvatar } from '../components/Avatars';
@@ -32,6 +36,7 @@ interface HomeScreenProps {
   stats: PlayerStats;
   recentGame: GameHistoryEntry | null;
   onCreateRoom: () => void;
+  onBrowseRooms: () => void;
   onJoinRoom: () => void;
   onQuickSoloMatch: () => Promise<void>;
   onOpenRules: () => void;
@@ -42,6 +47,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   stats,
   recentGame,
   onCreateRoom,
+  onBrowseRooms,
   onJoinRoom,
   onQuickSoloMatch,
   onOpenRules,
@@ -79,16 +85,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {/* Primary Action Grid */}
       <section className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch">
-        {/* Dominant Focal Anchor: Create Private Room */}
+        {/* Dominant Focal Anchor: Host a Room */}
         <div className="md:col-span-7 bg-[#17171C] border border-[#D4AF37]/45 rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6">
           <div className="space-y-3">
             <p className="text-xs text-[#F1D98C]">Host a Table · 5–15 Players</p>
             <h2 className="font-display text-3xl font-bold text-[#F2F2F2]">
-              Create Private Room
+              Host a Room
             </h2>
             <p className="text-sm text-[#A0A0AB] leading-relaxed">
-              Generate an unambiguous 6-character code, configure phase pacing and role reveals,
-              and invite friends—or fill open seats with server-driven bots.
+              Open a private invite-only lobby or list your table publicly so other players can
+              join directly—or fill open seats with server-driven bots.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -114,21 +120,30 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
         </div>
 
-        {/* Secondary Action: Join By Code */}
+        {/* Secondary Action: Browse Public Rooms & Join By Code */}
         <div className="md:col-span-5 bg-[#17171C] border border-[#282834] rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6">
           <div className="space-y-3">
-            <p className="text-xs text-[#A0A0AB]">Have an Invite Code?</p>
+            <p className="text-xs text-[#D4AF37] inline-flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5" />
+              Find a Match
+            </p>
             <h2 className="font-display text-2xl font-bold text-[#F2F2F2]">
               Join Room
             </h2>
             <p className="text-sm text-[#A0A0AB] leading-relaxed">
-              Enter a 6-character room code shared by your host to step directly into the lobby.
+              Browse live public lobbies or enter a 6-character code shared by your host.
             </p>
           </div>
-          <ActionButton variant="secondary" fullWidth onClick={onJoinRoom}>
-            <KeyRound className="w-4 h-4" />
-            Enter Room Code
-          </ActionButton>
+          <div className="space-y-2.5">
+            <ActionButton fullWidth onClick={onBrowseRooms}>
+              <Globe className="w-4 h-4" />
+              Browse Rooms
+            </ActionButton>
+            <ActionButton variant="secondary" fullWidth onClick={onJoinRoom}>
+              <KeyRound className="w-4 h-4" />
+              Enter Room Code
+            </ActionButton>
+          </div>
         </div>
       </section>
 
@@ -209,12 +224,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
 interface CreateRoomScreenProps {
   onBack: () => void;
-  onCreate: (preset: TimerPreset, revealRoleOnDeath: boolean) => Promise<void>;
+  onCreate: (
+    preset: TimerPreset,
+    revealRoleOnDeath: boolean,
+    visibility: RoomVisibility
+  ) => Promise<void>;
 }
 
 export const CreateRoomScreen: React.FC<CreateRoomScreenProps> = ({ onBack, onCreate }) => {
   const [preset, setPreset] = useState<TimerPreset>('normal');
   const [revealOnDeath, setRevealOnDeath] = useState(true);
+  const [visibility, setVisibility] = useState<RoomVisibility>('private');
   const [creating, setCreating] = useState(false);
 
   const durations = TIMER_PRESETS[preset];
@@ -222,7 +242,7 @@ export const CreateRoomScreen: React.FC<CreateRoomScreenProps> = ({ onBack, onCr
   const handleCreate = async () => {
     setCreating(true);
     try {
-      await onCreate(preset, revealOnDeath);
+      await onCreate(preset, revealOnDeath, visibility);
     } finally {
       setCreating(false);
     }
@@ -242,11 +262,54 @@ export const CreateRoomScreen: React.FC<CreateRoomScreenProps> = ({ onBack, onCr
       <div className="bg-[#17171C] border border-[#282834] rounded-2xl p-6 sm:p-8 space-y-8">
         <div>
           <h1 className="font-display text-3xl font-bold text-[#F2F2F2]">
-            Create Private Room
+            Create Room
           </h1>
           <p className="text-sm text-[#A0A0AB] mt-1">
-            Configure phase timers and death reveal rules before inviting your group.
+            Choose room visibility, phase timers, and death reveal rules before inviting players.
           </p>
+        </div>
+
+        {/* Room Visibility Selector */}
+        <div className="space-y-3">
+          <span className="block text-sm font-medium text-[#F2F2F2]">Room Visibility</span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              aria-pressed={visibility === 'private'}
+              onClick={() => setVisibility('private')}
+              className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                visibility === 'private'
+                  ? 'bg-[#281318] border-[#D4AF37] text-[#F2F2F2]'
+                  : 'bg-[#1F1F26] border-[#2C2C38] text-[#A0A0AB] hover:text-[#F2F2F2]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 font-display text-base font-bold">
+                <Lock className="w-4 h-4 text-[#D4AF37]" />
+                Private
+              </span>
+              <span className="block text-xs mt-1 leading-relaxed opacity-85">
+                Hidden from room discovery. Joinable only with your 6-character code.
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={visibility === 'public'}
+              onClick={() => setVisibility('public')}
+              className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
+                visibility === 'public'
+                  ? 'bg-[#14221B] border-[#3FB950] text-[#F2F2F2]'
+                  : 'bg-[#1F1F26] border-[#2C2C38] text-[#A0A0AB] hover:text-[#F2F2F2]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 font-display text-base font-bold">
+                <Globe className="w-4 h-4 text-[#3FB950]" />
+                Public
+              </span>
+              <span className="block text-xs mt-1 leading-relaxed opacity-85">
+                Listed in Available Rooms so signed-in players can join without a code.
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Timer Preset Selector */}
@@ -462,7 +525,10 @@ interface LobbyScreenProps {
     timer_preset?: TimerPreset;
     reveal_role_on_death?: boolean;
     role_config?: RoleConfig;
+    enabled_roles?: RoomSettings['enabled_roles'];
+    visibility?: RoomVisibility;
   }) => Promise<void>;
+  onUpdateVisibility: (visibility: RoomVisibility) => Promise<void>;
   onStartGame: () => Promise<void>;
   onLeaveRoom: () => Promise<void>;
   onNotify: (msg: string) => void;

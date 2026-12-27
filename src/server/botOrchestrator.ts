@@ -85,7 +85,7 @@ export class BotOrchestrator {
       if (this.actedPhaseKey.get(actorKey) === phaseKey) continue;
 
       const secret = game.roles[bot.user_id];
-      if (!secret || secret.role === 'civilian') {
+      if (!secret || secret.role === 'civilian' || secret.role === 'jester') {
         this.actedPhaseKey.set(actorKey, phaseKey);
         continue;
       }

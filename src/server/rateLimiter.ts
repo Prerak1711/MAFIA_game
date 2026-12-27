@@ -115,6 +115,12 @@ export const RATE_LIMIT_POLICIES = {
     maxPerIp: 15,
     message: 'Too many invalid room codes. Please wait a few minutes.',
   },
+  roomBrowse: {
+    windowMs: 60_000,
+    maxPerUid: 30,
+    maxPerIp: 60,
+    message: 'Too many room list refreshes. Please wait a moment.',
+  },
   roomAdmin: {
     windowMs: 30_000,
     maxPerUid: 15,

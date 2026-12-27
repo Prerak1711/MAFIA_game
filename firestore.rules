@@ -176,20 +176,24 @@ service cloud.firestore {
         && data.userId == userId
         && data.role is string
         && data.role.size() <= 20
-        && data.role in ['mafia', 'godfather', 'detective', 'doctor', 'civilian']
+        && data.role in ['mafia', 'godfather', 'detective', 'doctor', 'civilian', 'jester']
         && data.team is string
         && data.team.size() <= 10
-        && data.team in ['mafia', 'town']
+        && data.team in ['mafia', 'town', 'neutral']
         && (
           (data.role in ['mafia', 'godfather'] && data.team == 'mafia')
           || (data.role in ['detective', 'doctor', 'civilian'] && data.team == 'town')
+          || (data.role == 'jester' && data.team == 'neutral')
         )
         && data.winner is string
         && data.winner.size() <= 10
         && data.winner in ['mafia', 'town']
         && data.survived is bool
         && data.won is bool
-        && data.won == (data.team == data.winner)
+        && (
+          (data.team == 'neutral')
+          || (data.team in ['mafia', 'town'] && data.won == (data.team == data.winner))
+        )
         && data.daysPlayed is int
         && data.daysPlayed >= 1
         && data.daysPlayed <= 100

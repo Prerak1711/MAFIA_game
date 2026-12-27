@@ -19,6 +19,7 @@ import {
   type PlayerStats,
   type Profile,
   type ReactionBroadcast,
+  type RoomVisibility,
   type TimerPreset,
 } from './shared/types';
 import { resolveRobotsDirective } from './shared/seo';
@@ -56,6 +57,7 @@ import {
   JoinRoomScreen,
   LobbyScreen,
 } from './screens/HomeAndRoomScreens';
+import { BrowseRoomsScreen } from './screens/BrowseRoomsScreen';
 import {
   EliminationScreen,
   MorningAndDiscussionScreen,
@@ -71,7 +73,7 @@ import {
 } from './screens/MetaScreens';
 
 type AppTab = 'home' | 'leaderboard' | 'profile' | 'settings';
-type ShellView = 'splash' | 'onboarding' | 'tabs' | 'create_room' | 'join_room';
+type ShellView = 'splash' | 'onboarding' | 'tabs' | 'create_room' | 'join_room' | 'browse_rooms';
 
 const AUDIO_STORAGE_KEY = 'mafia_audio_settings_v1';
 
@@ -133,6 +135,7 @@ export default function App() {
   const [reactions, setReactions] = useState<ReactionBroadcast[]>([]);
   const [wsConnected, setWsConnected] = useState(true);
   const [voiceSyncNonce, setVoiceSyncNonce] = useState(0);
+  const [publicRoomsRefreshKey, setPublicRoomsRefreshKey] = useState(0);
   const [toast, setToast] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
 
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(loadAudioSettings);
@@ -435,11 +438,19 @@ export default function App() {
   }, [activeGame, activeRoom, applySnapshot, nowMs, serverOffsetMs, userId]);
 
   // Synchronize background music directly with authoritative room & game phase state
+  const didIWinCurrentGame =
+    snapshot?.my_role && activeGame?.winner
+      ? snapshot.my_role.role === 'jester'
+        ? activeGame.jester_winner_user_id === userId
+        : snapshot.my_role.team === activeGame.winner
+      : null;
+
   const currentMusicTrack = resolveMusicTrack({
     inRoom: Boolean(activeRoom),
     gamePhase: currentPhase,
     winner: activeGame?.winner ?? null,
     myTeam: snapshot?.my_role?.team ?? null,
+    didIWin: didIWinCurrentGame,
   });
 
   useEffect(() => {
@@ -455,7 +466,9 @@ export default function App() {
       else if (currentPhase === 'game_over') {
         const won =
           snapshot?.my_role && activeGame?.winner
-            ? snapshot.my_role.team === activeGame.winner
+            ? snapshot.my_role.role === 'jester'
+              ? activeGame.jester_winner_user_id === userId
+              : snapshot.my_role.team === activeGame.winner
             : false;
         // When background music is muted, play the short SFX fanfare so the verdict still resonates
         if (!audioSettings.musicEnabled || audioSettings.musicVolume <= 0) {
@@ -475,6 +488,7 @@ export default function App() {
     }
     prevPhaseRef.current = currentPhase;
   }, [
+    activeGame?.jester_winner_user_id,
     activeGame?.winner,
     audioSettings.musicEnabled,
     audioSettings.musicVolume,
@@ -482,6 +496,7 @@ export default function App() {
     firebaseUser,
     refreshMeta,
     snapshot?.my_role,
+    userId,
   ]);
 
   // Sync document.body.dataset.state for testability & shell hygiene
@@ -576,10 +591,15 @@ export default function App() {
     }
   };
 
-  const handleCreateRoom = async (preset: TimerPreset, revealRoleOnDeath: boolean) => {
+  const handleCreateRoom = async (
+    preset: TimerPreset,
+    revealRoleOnDeath: boolean,
+    visibility: RoomVisibility = 'private'
+  ) => {
     try {
-      const res = await mafiaApi.createRoom(preset, revealRoleOnDeath);
+      const res = await mafiaApi.createRoom(preset, revealRoleOnDeath, { visibility });
       applySnapshot(res.snapshot);
+      setPublicRoomsRefreshKey((k) => k + 1);
       setView('tabs');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to create room.', 'error');
@@ -588,13 +608,17 @@ export default function App() {
 
   const handleQuickSoloMatch = async () => {
     try {
-      const createRes = await mafiaApi.createRoom('fast', true, { allowGuestLocal: true });
+      const createRes = await mafiaApi.createRoom('fast', true, {
+        allowGuestLocal: true,
+        visibility: 'private',
+      });
       const roomId = createRes.snapshot.room?.id;
       if (roomId) {
         const botRes = await mafiaApi.addBots(roomId, 4);
         applySnapshot(botRes.snapshot);
         showToast('5-player solo lobby ready. Press Start Game when ready.');
       }
+      setPublicRoomsRefreshKey((k) => k + 1);
       setView('tabs');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to prepare solo lobby.', 'error');
@@ -604,7 +628,21 @@ export default function App() {
   const handleJoinRoom = async (code: string) => {
     const res = await mafiaApi.joinRoom(code);
     applySnapshot(res.snapshot);
+    setPublicRoomsRefreshKey((k) => k + 1);
     setView('tabs');
+  };
+
+  const handleJoinPublicRoom = async (roomId: string) => {
+    try {
+      const res = await mafiaApi.joinPublicRoom(roomId);
+      applySnapshot(res.snapshot);
+      setPublicRoomsRefreshKey((k) => k + 1);
+      setView('tabs');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to join room.';
+      showToast(msg, 'error');
+      throw err;
+    }
   };
 
   const handleLeaveRoom = async () => {
@@ -613,6 +651,7 @@ export default function App() {
       await mafiaApi.leaveRoom(activeRoom.id);
       setSnapshot(null);
       setReactions([]);
+      setPublicRoomsRefreshKey((k) => k + 1);
       setView('tabs');
       setActiveTab('home');
     } catch (err) {
@@ -902,6 +941,20 @@ export default function App() {
               showToast(err instanceof Error ? err.message : 'Unable to update settings.', 'error');
             }
           }}
+          onUpdateVisibility={async (visibility) => {
+            try {
+              const res = await mafiaApi.updateRoomVisibility(activeRoom.id, visibility);
+              applySnapshot(res.snapshot);
+              setPublicRoomsRefreshKey((k) => k + 1);
+              showToast(
+                visibility === 'public'
+                  ? 'Room is now Public and listed in Available Rooms.'
+                  : 'Room is now Private and hidden from discovery.'
+              );
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to change visibility.', 'error');
+            }
+          }}
           onStartGame={async () => {
             try {
               const res = await mafiaApi.startGame(activeRoom.id);
@@ -952,6 +1005,9 @@ export default function App() {
                   onClick={() => {
                     setView('tabs');
                     setActiveTab(item.id);
+                    if (item.id === 'home') {
+                      setPublicRoomsRefreshKey((k) => k + 1);
+                    }
                     if (item.id === 'leaderboard' || item.id === 'profile') {
                       refreshMeta();
                     }
@@ -1001,7 +1057,10 @@ export default function App() {
 
         {view === 'create_room' && (
           <CreateRoomScreen
-            onBack={() => setView('tabs')}
+            onBack={() => {
+              setPublicRoomsRefreshKey((k) => k + 1);
+              setView('tabs');
+            }}
             onCreate={handleCreateRoom}
           />
         )}
@@ -1009,8 +1068,24 @@ export default function App() {
         {view === 'join_room' && (
           <JoinRoomScreen
             initialCode={inviteCodeParam}
-            onBack={() => setView('tabs')}
+            onBack={() => {
+              setPublicRoomsRefreshKey((k) => k + 1);
+              setView('tabs');
+            }}
             onJoin={handleJoinRoom}
+          />
+        )}
+
+        {view === 'browse_rooms' && (
+          <BrowseRoomsScreen
+            refreshKey={publicRoomsRefreshKey}
+            onBack={() => {
+              setPublicRoomsRefreshKey((k) => k + 1);
+              setView('tabs');
+            }}
+            onJoinPublicRoom={handleJoinPublicRoom}
+            onCreateRoom={() => setView('create_room')}
+            onJoinByCode={() => setView('join_room')}
           />
         )}
 
@@ -1020,6 +1095,7 @@ export default function App() {
             stats={stats}
             recentGame={history[0] ?? null}
             onCreateRoom={() => setView('create_room')}
+            onBrowseRooms={() => setView('browse_rooms')}
             onJoinRoom={() => setView('join_room')}
             onQuickSoloMatch={handleQuickSoloMatch}
             onOpenRules={() => setActiveTab('settings')}
@@ -1083,6 +1159,9 @@ export default function App() {
               onClick={() => {
                 setView('tabs');
                 setActiveTab(item.id);
+                if (item.id === 'home') {
+                  setPublicRoomsRefreshKey((k) => k + 1);
+                }
                 if (item.id === 'leaderboard' || item.id === 'profile') {
                   refreshMeta();
                 }

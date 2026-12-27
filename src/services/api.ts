@@ -10,8 +10,11 @@ import {
   type NightActionKind,
   type PlayerStats,
   type Profile,
+  type PublicRoomSummary,
   type ReactionBroadcast,
   type RoleConfig,
+  type RoomSettings,
+  type RoomVisibility,
   type TimerPreset,
   type VoiceSyncEventPayload,
   type VoiceTokenResponse,
@@ -328,10 +331,22 @@ export const mafiaApi = {
       (userId) => getLocalRuntime().getActiveGame(userId)
     ),
 
+  listPublicRooms: () =>
+    runWithFallback(
+      () => apiRequest<{ rooms: PublicRoomSummary[]; server_time: number }>('/api/rooms/public'),
+      () => getLocalRuntime().listPublicRooms(),
+      { requireRemoteAuth: true }
+    ),
+
   createRoom: (
     timer_preset: TimerPreset,
     reveal_role_on_death: boolean,
-    options?: { allowGuestLocal?: boolean; role_config?: RoleConfig }
+    options?: {
+      allowGuestLocal?: boolean;
+      role_config?: RoleConfig;
+      enabled_roles?: Partial<RoomSettings['enabled_roles']>;
+      visibility?: RoomVisibility;
+    }
   ) =>
     runWithFallback(
       () =>
@@ -341,6 +356,8 @@ export const mafiaApi = {
             timer_preset,
             reveal_role_on_death,
             ...(options?.role_config ? { role_config: options.role_config } : {}),
+            ...(options?.enabled_roles ? { enabled_roles: options.enabled_roles } : {}),
+            ...(options?.visibility ? { visibility: options.visibility } : {}),
           },
         }),
       (userId) =>
@@ -349,6 +366,8 @@ export const mafiaApi = {
           timer_preset,
           reveal_role_on_death,
           options?.role_config,
+          options?.visibility ?? 'private',
+          options?.enabled_roles,
         ),
       { requireRemoteAuth: !options?.allowGuestLocal }
     ),
@@ -362,6 +381,30 @@ export const mafiaApi = {
         }),
       (userId) => getLocalRuntime().joinRoom(userId, code),
       { requireRemoteAuth: true }
+    ),
+
+  joinPublicRoom: (roomId: string) =>
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/rooms/${encodeURIComponent(roomId)}/join-public`,
+          { method: 'POST' }
+        ),
+      (userId) => getLocalRuntime().joinPublicRoom(userId, roomId),
+      { requireRemoteAuth: true }
+    ),
+
+  updateRoomVisibility: (roomId: string, visibility: RoomVisibility) =>
+    runWithFallback(
+      () =>
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/rooms/${encodeURIComponent(roomId)}/visibility`,
+          {
+            method: 'POST',
+            body: { visibility },
+          }
+        ),
+      (userId) => getLocalRuntime().updateRoomVisibility(userId, roomId, visibility)
     ),
 
   leaveRoom: (roomId: string) =>
@@ -396,6 +439,8 @@ export const mafiaApi = {
       timer_preset?: TimerPreset;
       reveal_role_on_death?: boolean;
       role_config?: RoleConfig;
+      enabled_roles?: Partial<RoomSettings['enabled_roles']>;
+      visibility?: RoomVisibility;
     }
   ) =>
     runWithFallback(

@@ -17,6 +17,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   GameHistoryEntry,
   LeaderboardEntry,
+  MatchWinner,
   PlayerStats,
   Profile,
   Role,
@@ -45,8 +46,10 @@ const VALID_ROLES = new Set<Role>([
   'detective',
   'doctor',
   'civilian',
+  'jester',
 ]);
-const VALID_TEAMS = new Set<Team>(['mafia', 'town']);
+const VALID_TEAMS = new Set<Team>(['mafia', 'town', 'neutral']);
+const VALID_WINNERS = new Set<MatchWinner>(['mafia', 'town']);
 
 export function sanitizeId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, BLUEPRINT_ID_MAX_LEN);
@@ -439,9 +442,16 @@ export async function syncCloudMatchOutcome(
 
     if (!existingMatch.exists()) {
       const role: Role = VALID_ROLES.has(latestMatch.role) ? latestMatch.role : 'civilian';
-      const team: Team = role === 'mafia' || role === 'godfather' ? 'mafia' : 'town';
-      const winner: Team = VALID_TEAMS.has(latestMatch.winner) ? latestMatch.winner : 'town';
-      const won = team === winner;
+      const team: Team =
+        role === 'mafia' || role === 'godfather'
+          ? 'mafia'
+          : role === 'jester'
+            ? 'neutral'
+            : 'town';
+      const winner: MatchWinner = VALID_WINNERS.has(latestMatch.winner)
+        ? latestMatch.winner
+        : 'town';
+      const won = role === 'jester' ? Boolean(latestMatch.won) : team === winner;
       const daysPlayed = Math.max(
         BLUEPRINT_DAYS_MIN,
         Math.min(BLUEPRINT_DAYS_MAX, Math.floor(latestMatch.days_played || 1))
@@ -495,7 +505,7 @@ export async function fetchCloudMatchHistory(uid: string): Promise<GameHistoryEn
         user_id: String(data.userId ?? uid),
         role: (VALID_ROLES.has(data.role) ? data.role : 'civilian') as Role,
         team: (VALID_TEAMS.has(data.team) ? data.team : 'town') as Team,
-        winner: (VALID_TEAMS.has(data.winner) ? data.winner : 'town') as Team,
+        winner: (VALID_WINNERS.has(data.winner) ? data.winner : 'town') as MatchWinner,
         survived: Boolean(data.survived),
         won: Boolean(data.won),
         days_played: Number(data.daysPlayed ?? 1),

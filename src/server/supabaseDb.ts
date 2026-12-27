@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   GameHistoryEntry,
   LeaderboardEntry,
+  MatchWinner,
   PlayerStats,
   Profile,
   Role,
@@ -32,7 +33,10 @@ export interface CompletedMatchPayload {
   match_id: string;
   room_id: string;
   room_code: string;
-  winner_team: Team;
+  winner_team: MatchWinner;
+  jester_enabled?: boolean;
+  jester_winner_user_id?: string | null;
+  jester_won?: boolean;
   days_played: number;
   player_count: number;
   human_count: number;
@@ -177,6 +181,7 @@ export function buildEmptyPlayerStats(userId: string): PlayerStats {
     win_rate: 0,
     wins_as_mafia: 0,
     wins_as_town: 0,
+    wins_as_jester: 0,
     kills: 0,
     correct_votes: 0,
   };
@@ -269,6 +274,7 @@ interface UserRow {
   games_lost: number;
   wins_as_mafia: number;
   wins_as_town: number;
+  wins_as_jester?: number;
   kills: number;
   correct_votes: number;
   win_rate: number | string;
@@ -285,13 +291,13 @@ interface MatchPlayerJoinRow {
   created_at: string;
   matches:
     | {
-        winner_team: Team;
+        winner_team: MatchWinner;
         days_played: number;
         player_count: number;
         ended_at: string;
       }
     | Array<{
-        winner_team: Team;
+        winner_team: MatchWinner;
         days_played: number;
         player_count: number;
         ended_at: string;
@@ -528,7 +534,7 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
         this.client
           .from('users')
           .select(
-            'id, username, avatar_id, games_played, games_won, games_lost, wins_as_mafia, wins_as_town, kills, correct_votes, win_rate, created_at'
+            'id, username, avatar_id, games_played, games_won, games_lost, wins_as_mafia, wins_as_town, wins_as_jester, kills, correct_votes, win_rate, created_at'
           )
           .eq('id', uid)
           .maybeSingle<UserRow>(),
@@ -571,6 +577,7 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
         win_rate: winRate,
         wins_as_mafia: Number(userRow?.wins_as_mafia ?? 0),
         wins_as_town: Number(userRow?.wins_as_town ?? 0),
+        wins_as_jester: Number(userRow?.wins_as_jester ?? 0),
         kills: Number(userRow?.kills ?? 0),
         correct_votes: Number(userRow?.correct_votes ?? 0),
       };
@@ -578,12 +585,14 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
       const rows = (historyResult.data ?? []) as unknown as MatchPlayerJoinRow[];
       const history: GameHistoryEntry[] = rows.map((row) => {
         const matchMeta = Array.isArray(row.matches) ? row.matches[0] : row.matches;
+        const fallbackWinner: MatchWinner =
+          row.team === 'mafia' ? (row.won ? 'mafia' : 'town') : row.team === 'town' ? (row.won ? 'town' : 'mafia') : 'town';
         return {
           game_id: row.match_id,
           user_id: row.user_id,
           role: row.role,
           team: row.team,
-          winner: matchMeta?.winner_team ?? (row.won ? row.team : row.team === 'mafia' ? 'town' : 'mafia'),
+          winner: matchMeta?.winner_team ?? fallbackWinner,
           survived: Boolean(row.survived),
           won: Boolean(row.won),
           days_played: Number(matchMeta?.days_played ?? 1),
@@ -650,6 +659,9 @@ export class SupabaseDatabaseRepository implements PersistentDatabaseRepository 
         mafia_count: payload.mafia_count ?? 0,
         doctor_count: payload.doctor_count ?? 0,
         detective_count: payload.detective_count ?? 0,
+        jester_enabled: Boolean(payload.jester_enabled),
+        jester_winner_user_id: payload.jester_winner_user_id ?? null,
+        jester_won: Boolean(payload.jester_won),
         started_at: payload.started_at,
         ended_at: payload.ended_at,
       };
@@ -723,6 +735,7 @@ export class InMemorySqlModelRepository implements PersistentDatabaseRepository 
       games_lost: number;
       wins_as_mafia: number;
       wins_as_town: number;
+      wins_as_jester: number;
       kills: number;
       correct_votes: number;
       created_at: string;
@@ -736,7 +749,10 @@ export class InMemorySqlModelRepository implements PersistentDatabaseRepository 
       id: string;
       room_id: string;
       room_code: string;
-      winner_team: Team;
+      winner_team: MatchWinner;
+      jester_enabled: boolean;
+      jester_winner_user_id: string | null;
+      jester_won: boolean;
       days_played: number;
       player_count: number;
       human_count: number;
@@ -792,6 +808,7 @@ export class InMemorySqlModelRepository implements PersistentDatabaseRepository 
       games_lost: 0,
       wins_as_mafia: 0,
       wins_as_town: 0,
+      wins_as_jester: 0,
       kills: 0,
       correct_votes: 0,
       created_at: now,
@@ -849,6 +866,7 @@ export class InMemorySqlModelRepository implements PersistentDatabaseRepository 
           win_rate: computeWinRate(row.games_played, row.games_won),
           wins_as_mafia: row.wins_as_mafia,
           wins_as_town: row.wins_as_town,
+          wins_as_jester: row.wins_as_jester,
           kills: row.kills,
           correct_votes: row.correct_votes,
         }
@@ -858,12 +876,14 @@ export class InMemorySqlModelRepository implements PersistentDatabaseRepository 
       .filter((mp) => mp.user_id === uid)
       .map((mp) => {
         const match = this.matchesTable.get(mp.match_id);
+        const fallbackWinner: MatchWinner =
+          mp.team === 'mafia' ? (mp.won ? 'mafia' : 'town') : mp.team === 'town' ? (mp.won ? 'town' : 'mafia') : 'town';
         return {
           game_id: mp.match_id,
           user_id: mp.user_id,
           role: mp.role,
           team: mp.team,
-          winner: match?.winner_team ?? (mp.won ? mp.team : mp.team === 'mafia' ? 'town' : 'mafia'),
+          winner: match?.winner_team ?? fallbackWinner,
           survived: mp.survived,
           won: mp.won,
           days_played: match?.days_played ?? 1,
@@ -909,6 +929,9 @@ export class InMemorySqlModelRepository implements PersistentDatabaseRepository 
       room_id: payload.room_id,
       room_code: payload.room_code,
       winner_team: payload.winner_team,
+      jester_enabled: Boolean(payload.jester_enabled),
+      jester_winner_user_id: payload.jester_winner_user_id ?? null,
+      jester_won: Boolean(payload.jester_won),
       days_played: payload.days_played,
       player_count: payload.player_count,
       human_count: payload.human_count,
@@ -953,6 +976,7 @@ export class InMemorySqlModelRepository implements PersistentDatabaseRepository 
       if (p.won) {
         userRow.games_won += 1;
         if (p.team === 'mafia') userRow.wins_as_mafia += 1;
+        else if (p.team === 'neutral') userRow.wins_as_jester += 1;
         else userRow.wins_as_town += 1;
       } else {
         userRow.games_lost += 1;

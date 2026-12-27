@@ -15,6 +15,7 @@ function makeRoom(status: Room['status'] = 'lobby', voiceEpoch = 0): Room {
     id: 'r1',
     code: 'MAFIA1',
     host_user_id: 'u1',
+    visibility: 'private',
     status,
     settings: buildRoomSettings('normal', true),
     created_at: '2026-01-01T00:00:00.000Z',
@@ -33,6 +34,7 @@ function makeGame(phase: GamePublicState['phase'], isAlive = true): GamePublicSt
     day_number: 1,
     status: phase === 'game_over' ? 'finished' : 'playing',
     winner: phase === 'game_over' ? 'town' : null,
+    jester_winner_user_id: null,
     started_at: '2026-01-01T00:00:00.000Z',
     ended_at: null,
     players: [

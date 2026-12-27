@@ -49,12 +49,14 @@ import {
   validateBotCount,
   validateChatBodyInput,
   validateChatChannelInput,
+  validateEnabledRolesInput,
   validateEntityId,
   validateExpectedPhase,
   validateNightActionInput,
   validateReactionInput,
   validateRoleConfigInput,
   validateRoomCode,
+  validateRoomVisibility,
   validateTimerPreset,
   validateUsernameInput,
 } from './validation.ts';
@@ -799,6 +801,17 @@ export async function createMafiaServer(
     }
   });
 
+  // Public room discovery (authenticated, minimal PII-free DTO, never exposes invite codes or private rooms)
+  app.get('/api/rooms/public', requireAuth, rateLimiter.middleware('roomBrowse'), (req, res) => {
+    try {
+      requireVerifiedUid(req);
+      const rooms = engine.listPublicRooms();
+      res.json({ rooms, server_time: nowFn() });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
   // Room endpoints (all require verified Firebase Auth + membership/host validation)
   app.post('/api/rooms', requireAuth, rateLimiter.middleware('roomCreate'), async (req, res) => {
     try {
@@ -810,10 +823,14 @@ export async function createMafiaServer(
         'reveal_role_on_death'
       );
       const roleConfig = validateRoleConfigInput(body.role_config);
+      const enabledRoles = validateEnabledRolesInput(body.enabled_roles);
+      const visibility = validateRoomVisibility(body.visibility) ?? 'private';
       const room = engine.createRoom(uid, {
         timer_preset: timerPreset,
         reveal_role_on_death: revealRoleOnDeath,
         role_config: roleConfig,
+        enabled_roles: enabledRoles,
+        visibility,
       });
       const snapshot = engine.getClientSnapshot(room.id, uid);
       res.json({ room, snapshot });
@@ -830,6 +847,30 @@ export async function createMafiaServer(
       const body = isPlainObject(req.body) ? req.body : {};
       const code = validateRoomCode(body.code);
       const room = engine.joinRoom(verifiedUid, code);
+      const snapshot = engine.getClientSnapshot(room.id, verifiedUid);
+      res.json({ room, snapshot });
+    } catch (err) {
+      if (err instanceof MafiaError && err.code === 'ROOM_NOT_FOUND') {
+        const failedLimit = await rateLimiter.check('roomJoinFailed', { uid, ip });
+        if (!failedLimit.allowed) {
+          res.setHeader('Retry-After', String(failedLimit.retryAfterSec));
+          res.status(429).json({
+            error: { code: 'RATE_LIMITED', message: failedLimit.message },
+          });
+          return;
+        }
+      }
+      handleError(req, res, err);
+    }
+  });
+
+  app.post('/api/rooms/:roomId/join-public', requireAuth, rateLimiter.middleware('roomJoin'), async (req, res) => {
+    const uid = req.auth?.uid ?? null;
+    const ip = normalizeClientIp(req.ip ?? req.socket.remoteAddress);
+    try {
+      const verifiedUid = await ensureAuthenticatedProfile(req);
+      const roomId = validateEntityId(req.params.roomId, 'ROOM_NOT_FOUND');
+      const room = engine.joinPublicRoom(verifiedUid, roomId);
       const snapshot = engine.getClientSnapshot(room.id, verifiedUid);
       res.json({ room, snapshot });
     } catch (err) {
@@ -895,6 +936,24 @@ export async function createMafiaServer(
     }
   });
 
+  app.post('/api/rooms/:roomId/visibility', requireAuth, rateLimiter.middleware('roomAdmin'), (req, res) => {
+    try {
+      const uid = requireVerifiedUid(req);
+      const roomId = validateEntityId(req.params.roomId, 'NOT_IN_ROOM');
+      engine.requireRoomHost(roomId, uid);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const visibility = validateRoomVisibility(body.visibility);
+      if (!visibility) {
+        throw new MafiaError('INVALID_TARGET', 'Room visibility must be "public" or "private".');
+      }
+      const room = engine.updateRoomVisibility(roomId, uid, visibility);
+      const snapshot = engine.getClientSnapshot(roomId, uid);
+      res.json({ room, snapshot });
+    } catch (err) {
+      handleError(req, res, err);
+    }
+  });
+
   app.post('/api/rooms/:roomId/settings', requireAuth, rateLimiter.middleware('roomAdmin'), (req, res) => {
     try {
       const uid = requireVerifiedUid(req);
@@ -907,10 +966,14 @@ export async function createMafiaServer(
         'reveal_role_on_death'
       );
       const roleConfig = validateRoleConfigInput(body.role_config);
+      const enabledRoles = validateEnabledRolesInput(body.enabled_roles);
+      const visibility = validateRoomVisibility(body.visibility);
       engine.updateRoomSettings(roomId, uid, {
         timer_preset: timerPreset,
         reveal_role_on_death: revealRoleOnDeath,
         role_config: roleConfig,
+        enabled_roles: enabledRoles,
+        visibility,
       });
       const snapshot = engine.getClientSnapshot(roomId, uid);
       res.json({ snapshot });

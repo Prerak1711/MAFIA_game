@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Send, Shield, Search, Skull, Users, Crown } from 'lucide-react';
+import { Send, Shield, Search, Skull, Sparkles, Users, Crown } from 'lucide-react';
 import type { ChatChannel, ChatMessage, Role } from '../shared/types';
 import { PlayerAvatar } from './Avatars';
 import { audioEngine } from '../services/audio';
@@ -7,6 +7,7 @@ import roleGodfatherImg from '../assets/images/role_godfather_1797050348052.jpg'
 import roleDetectiveImg from '../assets/images/role_detective_1797050349428.jpg';
 import roleDoctorImg from '../assets/images/role_doctor_1797050350084.jpg';
 import roleCivilianImg from '../assets/images/role_civilian_1797050349797.jpg';
+import roleJesterImg from '../assets/images/role_jester_portrait_1798291960344.jpg';
 
 // Generated noir role portrait assets (bundled via Vite static imports)
 export const ROLE_ARTWORK: Record<Role, string> = {
@@ -15,6 +16,7 @@ export const ROLE_ARTWORK: Record<Role, string> = {
   detective: roleDetectiveImg,
   doctor: roleDoctorImg,
   civilian: roleCivilianImg,
+  jester: roleJesterImg,
 };
 
 export const ROLE_META: Record<
@@ -66,6 +68,14 @@ export const ROLE_META: Record<
     summary:
       'Your mind and your vote are your weapons. Watch behavior closely, challenge alibis, and expose the Mafia by day.',
     nightRule: 'Keep watch until dawn breaks.',
+  },
+  jester: {
+    name: 'Jester',
+    teamLabel: 'Independent · Neutral',
+    accent: '#A855F7',
+    summary:
+      'You win alone only if the Town votes to eliminate you during the day. Night kills, ties, and survival mean defeat.',
+    nightRule: 'You have no night action — wait to weave your deception at dawn.',
   },
 };
 
@@ -231,6 +241,8 @@ export const RoleCard: React.FC<RoleCardProps> = ({
       ? Search
       : role === 'doctor'
       ? Shield
+      : role === 'jester'
+      ? Sparkles
       : Users;
 
   return (

@@ -8,19 +8,29 @@ import {
   ChevronUp,
   Copy,
   Crown,
+  Globe,
   LayoutGrid,
+  Lock,
   LogOut,
   Play,
   Plus,
   Share2,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   UserMinus,
   Users,
   WifiOff,
   X,
 } from 'lucide-react';
-import type { RoleConfig, Room, RoomMember, RoomSettings, TimerPreset } from '../shared/types';
+import type {
+  RoleConfig,
+  Room,
+  RoomMember,
+  RoomSettings,
+  RoomVisibility,
+  TimerPreset,
+} from '../shared/types';
 import { getDefaultRoleConfig, validateRoleConfig } from '../shared/roleConfig';
 import { PlayerAvatar } from '../components/Avatars';
 import { ActionButton } from '../components/DesignSystem';
@@ -38,6 +48,7 @@ export interface CinematicLobbyProps {
   onKick: (targetUserId: string) => Promise<void>;
   onAddBots: (count: number) => Promise<void>;
   onUpdateSettings: (patch: Partial<RoomSettings>) => Promise<void>;
+  onUpdateVisibility: (visibility: RoomVisibility) => Promise<void>;
   onStartGame: () => Promise<void>;
   onLeaveRoom: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -70,6 +81,7 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
   onKick,
   onAddBots,
   onUpdateSettings,
+  onUpdateVisibility,
   onStartGame,
   onLeaveRoom,
   onNotify,
@@ -88,9 +100,13 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
   const [starting, setStarting] = useState(false);
   const [addingBots, setAddingBots] = useState(false);
   const [updatingRoleConfig, setUpdatingRoleConfig] = useState(false);
+  const [updatingJester, setUpdatingJester] = useState(false);
+  const [updatingVisibility, setUpdatingVisibility] = useState(false);
   const [togglingReady, setTogglingReady] = useState(false);
+  const jesterEnabled = Boolean(room.settings.enabled_roles?.jester);
 
   const isHost = room.host_user_id === currentUserId;
+  const visibility: RoomVisibility = room.visibility === 'public' ? 'public' : 'private';
   const me = members.find((m) => m.user_id === currentUserId);
   const nonHostMembers = members.filter((m) => m.user_id !== room.host_user_id);
   const allNonHostReady = nonHostMembers.every((m) => m.is_ready);
@@ -408,7 +424,21 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
             </div>
 
             {/* Clean Unboxed Metadata Line (Zero Static Pills) */}
-            <div className="flex items-center gap-2 mt-1.5 text-xs text-[#A0A0AB] tabular-nums">
+            <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-[#A0A0AB] tabular-nums">
+              <span
+                data-testid="lobby-room-visibility"
+                className={`inline-flex items-center gap-1 font-medium ${
+                  visibility === 'public' ? 'text-[#3FB950]' : 'text-[#D4AF37]'
+                }`}
+              >
+                {visibility === 'public' ? (
+                  <Globe className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                {visibility === 'public' ? 'Public' : 'Private'}
+              </span>
+              <span aria-hidden="true">·</span>
               <span data-testid="lobby-player-count" className="text-[#F2F2F2] font-medium">
                 {members.length} / 15 Seated
               </span>
@@ -635,6 +665,58 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
               </div>
             ) : (
               <div className="space-y-4">
+                <div className="space-y-2 pb-3 border-b border-[#252531]">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#D6D6DF] font-medium">Room Visibility</span>
+                    {!isHost && (
+                      <span className="text-[#8D8D99]">
+                        {visibility === 'public' ? 'Public (Host controlled)' : 'Private (Host controlled)'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 p-1 bg-[#0E0E13] rounded-xl border border-[#252531]">
+                    {(['private', 'public'] as RoomVisibility[]).map((option) => {
+                      const active = visibility === option;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          disabled={!isHost || room.status !== 'lobby' || starting || updatingVisibility}
+                          aria-pressed={active}
+                          onClick={async () => {
+                            if (active) return;
+                            setUpdatingVisibility(true);
+                            try {
+                              await onUpdateVisibility(option);
+                            } finally {
+                              setUpdatingVisibility(false);
+                            }
+                          }}
+                          className={`flex-1 py-2 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-default ${
+                            active
+                              ? option === 'public'
+                                ? 'bg-[#1D3528] text-[#7EE787]'
+                                : 'bg-[#2E2414] text-[#F1D98C]'
+                              : 'text-[#A0A0AB] hover:text-[#F2F2F2]'
+                          }`}
+                        >
+                          {option === 'public' ? (
+                            <Globe className="w-3.5 h-3.5" />
+                          ) : (
+                            <Lock className="w-3.5 h-3.5" />
+                          )}
+                          <span className="capitalize">{option}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-[#8D8D99]">
+                    {visibility === 'public'
+                      ? 'Visible in Available Rooms. Anyone signed in can join.'
+                      : 'Hidden from Available Rooms. Invite code required.'}
+                  </p>
+                </div>
+
                 <RoleConfigPanel
                   totalPlayers={members.length}
                   roleConfig={activeRoleConfig}
@@ -666,6 +748,57 @@ export const CinematicLobbyScreen: React.FC<CinematicLobbyProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 py-2.5 border-t border-[#252531] text-xs">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="inline-flex items-center gap-1.5 text-[#D6D6DF] font-medium">
+                      <Sparkles className="w-3.5 h-3.5 text-[#C084FC] shrink-0" />
+                      <span>Enable Jester</span>
+                    </div>
+                    <p className="text-[11px] text-[#8D8D99]">
+                      Independent role · replaces 1 Civilian slot. Wins only if voted out by day.
+                    </p>
+                  </div>
+                  {isHost ? (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={jesterEnabled}
+                      aria-label="Enable Jester"
+                      disabled={room.status !== 'lobby' || starting || updatingJester}
+                      onClick={async () => {
+                        setUpdatingJester(true);
+                        audioEngine.play('click');
+                        try {
+                          await onUpdateSettings({
+                            enabled_roles: {
+                              bodyguard: Boolean(room.settings.enabled_roles?.bodyguard),
+                              jester: !jesterEnabled,
+                              serial_killer: Boolean(room.settings.enabled_roles?.serial_killer),
+                            },
+                          });
+                        } finally {
+                          setUpdatingJester(false);
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer transition-colors shrink-0 disabled:opacity-50 disabled:cursor-default ${
+                        jesterEnabled
+                          ? 'bg-[#2B173D] border-[#A855F7]/70 text-[#E9D5FF] hover:bg-[#371E4F]'
+                          : 'bg-[#1F1F28] border-[#323240] text-[#A0A0AB] hover:bg-[#2A2A36] hover:text-[#F2F2F2]'
+                      }`}
+                    >
+                      {jesterEnabled ? 'On' : 'Off'}
+                    </button>
+                  ) : (
+                    <span
+                      className={`font-semibold shrink-0 ${
+                        jesterEnabled ? 'text-[#C084FC]' : 'text-[#A0A0AB]'
+                      }`}
+                    >
+                      {jesterEnabled ? 'On' : 'Off'}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between py-2.5 border-y border-[#252531] text-xs">

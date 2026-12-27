@@ -110,7 +110,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
       </header>
 
       {/* Stats Strip */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <section className={`grid grid-cols-2 sm:grid-cols-3 gap-3 ${(stats.wins_as_jester ?? 0) > 0 ? 'lg:grid-cols-7' : 'lg:grid-cols-6'}`}>
         {[
           { label: 'Matches', value: stats.games_played },
           { label: 'Wins', value: stats.wins },
@@ -118,6 +118,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           { label: 'Win Rate', value: `${winRate}%` },
           { label: 'Town Wins', value: stats.wins_as_town },
           { label: 'Mafia Wins', value: stats.wins_as_mafia },
+          ...((stats.wins_as_jester ?? 0) > 0
+            ? [{ label: 'Jester Wins', value: stats.wins_as_jester ?? 0 }]
+            : []),
         ].map((item) => (
           <div
             key={item.label}
@@ -191,8 +194,17 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                   className="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-4"
                 >
                   <div>
-                    <p className="text-sm font-semibold text-[#F2F2F2]">
+                    <p
+                      className={`text-sm font-semibold ${
+                        item.role === 'jester' ? 'text-[#C084FC]' : 'text-[#F2F2F2]'
+                      }`}
+                    >
                       {ROLE_META[item.role].name}
+                      {item.team === 'neutral' && (
+                        <span className="text-xs font-normal text-[#A855F7] ml-1.5">
+                          (Independent)
+                        </span>
+                      )}
                       <span className="text-xs font-normal text-[#A0A0AB] ml-2">
                         · {item.player_count} players · {item.days_played}d
                       </span>
@@ -204,7 +216,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                   </div>
                   <span
                     className={`text-sm font-semibold ${
-                      item.won ? 'text-[#3FB950]' : 'text-[#F85149]'
+                      item.won
+                        ? item.role === 'jester'
+                          ? 'text-[#C084FC]'
+                          : 'text-[#3FB950]'
+                        : 'text-[#F85149]'
                     }`}
                   >
                     {item.won ? 'Won' : 'Lost'}

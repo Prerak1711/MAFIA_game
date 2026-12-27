@@ -5,6 +5,8 @@ import {
   type NightActionKind,
   type RoleConfig,
   type RoomMember,
+  type RoomSettings,
+  type RoomVisibility,
   type TimerPreset,
 } from '../shared/types.ts';
 import { parseAvatarId } from '../shared/avatars.ts';
@@ -24,6 +26,7 @@ export const VALID_GAME_PHASES = new Set<GamePhase>([
   'game_over',
 ]);
 export const VALID_TIMER_PRESETS = new Set<TimerPreset>(['fast', 'normal', 'slow']);
+export const VALID_ROOM_VISIBILITIES = new Set<RoomVisibility>(['public', 'private']);
 export const VALID_NIGHT_ACTIONS = new Set<NightActionKind>(['kill', 'investigate', 'protect']);
 export const VALID_CHAT_CHANNELS = new Set<ChatChannel>(['day', 'mafia', 'dead']);
 
@@ -31,7 +34,10 @@ export function isPlainObject(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
 
-export function validateEntityId(raw: unknown, errorCode: 'NOT_IN_ROOM' | 'INVALID_TARGET' = 'INVALID_TARGET'): string {
+export function validateEntityId(
+  raw: unknown,
+  errorCode: 'NOT_IN_ROOM' | 'INVALID_TARGET' | 'ROOM_NOT_FOUND' = 'INVALID_TARGET'
+): string {
   if (typeof raw !== 'string') {
     throw new MafiaError(errorCode, 'Invalid identifier.');
   }
@@ -95,6 +101,14 @@ export function validateBooleanOptional(raw: unknown, fieldName: string): boolea
   return raw;
 }
 
+export function validateRoomVisibility(raw: unknown): RoomVisibility | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !VALID_ROOM_VISIBILITIES.has(raw as RoomVisibility)) {
+    throw new MafiaError('INVALID_TARGET', 'Room visibility must be "public" or "private".');
+  }
+  return raw as RoomVisibility;
+}
+
 export function validateRoleConfigInput(raw: unknown): RoleConfig | undefined {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) {
@@ -117,6 +131,35 @@ export function validateRoleConfigInput(raw: unknown): RoleConfig | undefined {
     throw new MafiaError('INVALID_ROLE_CONFIG', 'Role counts cannot be negative.');
   }
   return { mafia, doctor, detective };
+}
+
+export function validateEnabledRolesInput(
+  raw: unknown,
+): Partial<RoomSettings['enabled_roles']> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    throw new MafiaError('INVALID_ROLE_CONFIG', 'Enabled roles must be an object.');
+  }
+  const result: Partial<RoomSettings['enabled_roles']> = {};
+  if (raw.jester !== undefined) {
+    if (typeof raw.jester !== 'boolean') {
+      throw new MafiaError('INVALID_ROLE_CONFIG', 'Jester setting must be a boolean.');
+    }
+    result.jester = raw.jester;
+  }
+  if (raw.bodyguard !== undefined) {
+    if (typeof raw.bodyguard !== 'boolean') {
+      throw new MafiaError('INVALID_ROLE_CONFIG', 'Bodyguard setting must be a boolean.');
+    }
+    result.bodyguard = raw.bodyguard;
+  }
+  if (raw.serial_killer !== undefined) {
+    if (typeof raw.serial_killer !== 'boolean') {
+      throw new MafiaError('INVALID_ROLE_CONFIG', 'Serial Killer setting must be a boolean.');
+    }
+    result.serial_killer = raw.serial_killer;
+  }
+  return result;
 }
 
 export function validateBotCount(raw: unknown): number {

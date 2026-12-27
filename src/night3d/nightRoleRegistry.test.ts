@@ -32,6 +32,7 @@ function makeSnapshot(overrides: Partial<ClientGameSnapshot> = {}): ClientGameSn
       server_time: Date.now(),
       status: 'playing',
       winner: null,
+      jester_winner_user_id: null,
       started_at: new Date().toISOString(),
       ended_at: null,
       players: makePlayers(),

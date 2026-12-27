@@ -55,6 +55,7 @@ test('§5.1 role distribution respects custom role configs and balanced defaults
     mafia: 1,
     detective: 1,
     doctor: 2,
+    jester: 0,
     civilian: 3,
   });
   assert.deepEqual(getRoleDistribution(15, { mafia: 4, doctor: 2, detective: 2 }), {
@@ -63,6 +64,7 @@ test('§5.1 role distribution respects custom role configs and balanced defaults
     mafia: 3,
     detective: 2,
     doctor: 2,
+    jester: 0,
     civilian: 7,
   });
 

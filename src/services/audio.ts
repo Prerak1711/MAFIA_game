@@ -1,4 +1,4 @@
-import type { GamePhase, Team } from '../shared/types.ts';
+import type { GamePhase, MatchWinner, Team } from '../shared/types.ts';
 
 export interface AudioSettings {
   soundEnabled: boolean;
@@ -110,10 +110,11 @@ export type SoundEffectKind =
 export function resolveMusicTrack(params: {
   inRoom: boolean;
   gamePhase: GamePhase | null;
-  winner?: Team | null;
+  winner?: MatchWinner | Team | null;
   myTeam?: Team | null;
+  didIWin?: boolean | null;
 }): MusicTrackId {
-  const { inRoom, gamePhase, winner, myTeam } = params;
+  const { inRoom, gamePhase, winner, myTeam, didIWin } = params;
 
   if (!inRoom) return 'menu';
   if (!gamePhase || gamePhase === 'lobby') return 'lobby';
@@ -129,6 +130,9 @@ export function resolveMusicTrack(params: {
     case 'elimination':
       return 'voting';
     case 'game_over': {
+      if (typeof didIWin === 'boolean') {
+        return didIWin ? 'victory' : 'defeat';
+      }
       if (winner && myTeam) {
         return winner === myTeam ? 'victory' : 'defeat';
       }

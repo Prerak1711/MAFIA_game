@@ -10,18 +10,22 @@ import {
   type GameHistoryEntry,
   type GamePhase,
   type GamePlayerPublic,
+  type JesterVictoryPayload,
   type LeaderboardEntry,
+  type MatchWinner,
   type MyRolePayload,
   type NightActionKind,
   type NightResultPayload,
   type PlayerStats,
   type PrivateInvestigationResult,
   type Profile,
+  type PublicRoomSummary,
   type Role,
   type RoleConfig,
   type Room,
   type RoomMember,
   type RoomSettings,
+  type RoomVisibility,
   type Team,
   type TimerPreset,
   type VoteTallyEntry,
@@ -41,6 +45,7 @@ import {
 } from './voiceAccess.ts';
 
 export { MIN_PLAYERS, MAX_PLAYERS };
+export const ROOM_EXPIRY_MS = 2 * 60 * 60 * 1000; // 2 hours
 
 function randomId(): string {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.randomUUID) {
@@ -71,6 +76,7 @@ export interface RoleDistribution {
   mafia: number;
   detective: number;
   doctor: number;
+  jester: number;
   civilian: number;
 }
 
@@ -78,11 +84,13 @@ export interface RoleDistribution {
  * Authoritative role distribution for N = 5..15.
  * Uses the host's validated custom RoleConfig when provided, or the balanced
  * default from the Role Restriction Table. Godfather takes 1 Mafia slot when
- * total Mafia >= 2.
+ * total Mafia >= 2. When enabled_roles.jester is true, exactly 1 Jester replaces
+ * 1 Civilian without exceeding player limits or Mafia balance restrictions.
  */
 export function getRoleDistribution(
   playerCount: number,
   customConfig?: RoleConfig,
+  enabledRoles?: Partial<RoomSettings['enabled_roles']>,
 ): RoleDistribution {
   if (playerCount < MIN_PLAYERS || playerCount > MAX_PLAYERS) {
     throw new MafiaError(
@@ -95,6 +103,13 @@ export function getRoleDistribution(
   if (!validation.valid) {
     throw new MafiaError('INVALID_ROLE_CONFIG', validation.errors[0]);
   }
+  const jesterCount = enabledRoles?.jester ? 1 : 0;
+  if (jesterCount > validation.citizens) {
+    throw new MafiaError(
+      'INVALID_ROLE_CONFIG',
+      'Not enough Civilian slots available to enable the Jester role.',
+    );
+  }
   const mafiaTeam = config.mafia;
   const godfather = mafiaTeam >= 2 ? 1 : 0;
   const plainMafia = mafiaTeam - godfather;
@@ -104,23 +119,31 @@ export function getRoleDistribution(
     mafia: plainMafia,
     detective: config.detective,
     doctor: config.doctor,
-    civilian: validation.citizens,
+    jester: jesterCount,
+    civilian: validation.citizens - jesterCount,
   };
 }
 
-export function buildRoleDeck(playerCount: number, customConfig?: RoleConfig): Role[] {
-  const dist = getRoleDistribution(playerCount, customConfig);
+export function buildRoleDeck(
+  playerCount: number,
+  customConfig?: RoleConfig,
+  enabledRoles?: Partial<RoomSettings['enabled_roles']>,
+): Role[] {
+  const dist = getRoleDistribution(playerCount, customConfig, enabledRoles);
   const deck: Role[] = [];
   for (let i = 0; i < dist.godfather; i++) deck.push('godfather');
   for (let i = 0; i < dist.mafia; i++) deck.push('mafia');
   for (let i = 0; i < dist.detective; i++) deck.push('detective');
   for (let i = 0; i < dist.doctor; i++) deck.push('doctor');
+  for (let i = 0; i < dist.jester; i++) deck.push('jester');
   for (let i = 0; i < dist.civilian; i++) deck.push('civilian');
   return deck;
 }
 
 export function roleToTeam(role: Role): Team {
-  return role === 'mafia' || role === 'godfather' ? 'mafia' : 'town';
+  if (role === 'mafia' || role === 'godfather') return 'mafia';
+  if (role === 'jester') return 'neutral';
+  return 'town';
 }
 
 export function generateRoomCode(rng: () => number = secureRandomFloat): string {
@@ -167,7 +190,9 @@ export interface InternalGame {
   phase_ends_at: number;
   day_number: number;
   status: 'playing' | 'finished' | 'abandoned';
-  winner: Team | null;
+  winner: MatchWinner | null;
+  jester_winner_user_id: string | null;
+  jester_enabled: boolean;
   started_at: string;
   ended_at: string | null;
   players: GamePlayerPublic[];
@@ -230,7 +255,10 @@ export interface CompletedMatchEvent {
   match_id: string;
   room_id: string;
   room_code: string;
-  winner_team: Team;
+  winner_team: MatchWinner;
+  jester_enabled: boolean;
+  jester_winner_user_id: string | null;
+  jester_won: boolean;
   days_played: number;
   player_count: number;
   human_count: number;
@@ -260,18 +288,26 @@ export class MafiaGameEngine {
   private rateLimitBuckets = new Map<string, number[]>();
   private failedJoinBuckets = new Map<string, number[]>();
   private advancingGames = new Set<string>();
+  private joiningRooms = new Set<string>();
   private customRoleConfigRooms = new Set<string>();
+  private roomExpiryMs: number;
   private callbacks: EngineCallbacks;
   private nowFn: () => number;
   private rng: () => number;
 
   constructor(
     callbacks: EngineCallbacks = {},
-    options: { now?: () => number; rng?: () => number; initialState?: PersistedState } = {}
+    options: {
+      now?: () => number;
+      rng?: () => number;
+      initialState?: PersistedState;
+      roomExpiryMs?: number;
+    } = {}
   ) {
     this.callbacks = callbacks;
     this.nowFn = options.now ?? (() => Date.now());
     this.rng = options.rng ?? secureRandomFloat;
+    this.roomExpiryMs = options.roomExpiryMs ?? ROOM_EXPIRY_MS;
 
     if (options.initialState) {
       for (const p of Object.values(options.initialState.profiles ?? {})) {
@@ -377,6 +413,7 @@ export class MafiaGameEngine {
         wins: 0,
         wins_as_mafia: 0,
         wins_as_town: 0,
+        wins_as_jester: 0,
         kills: 0,
         correct_votes: 0,
       });
@@ -414,6 +451,7 @@ export class MafiaGameEngine {
         win_rate: 0,
         wins_as_mafia: 0,
         wins_as_town: 0,
+        wins_as_jester: 0,
         kills: 0,
         correct_votes: 0,
       };
@@ -423,6 +461,7 @@ export class MafiaGameEngine {
       raw.games_played > 0 ? Math.round((raw.wins / raw.games_played) * 10000) / 100 : 0;
     return {
       ...raw,
+      wins_as_jester: raw.wins_as_jester ?? 0,
       losses,
       win_rate,
     };
@@ -515,6 +554,8 @@ export class MafiaGameEngine {
       timer_preset?: TimerPreset;
       reveal_role_on_death?: boolean;
       role_config?: RoleConfig;
+      enabled_roles?: Partial<RoomSettings['enabled_roles']>;
+      visibility?: RoomVisibility;
     } = {}
   ): Room {
     const profile = this.profiles.get(userId);
@@ -528,6 +569,9 @@ export class MafiaGameEngine {
         throw new MafiaError('INVALID_ROLE_CONFIG', check.errors[0]);
       }
     }
+
+    const visibility: RoomVisibility =
+      options.visibility === 'public' ? 'public' : 'private';
 
     // Leave any prior room cleanly
     const existing = this.findUserActiveRoom(userId);
@@ -553,12 +597,14 @@ export class MafiaGameEngine {
       preset,
       options.reveal_role_on_death ?? true,
       options.role_config ?? getDefaultRoleConfig(MIN_PLAYERS),
+      options.enabled_roles,
     );
 
     const room: Room = {
       id: randomId(),
       code,
       host_user_id: userId,
+      visibility,
       status: 'lobby',
       settings,
       created_at: new Date(this.nowFn()).toISOString(),
@@ -587,6 +633,157 @@ export class MafiaGameEngine {
     this.roomMembers.set(room.id, [hostMember]);
     this.notifyRoom(room.id);
     return room;
+  }
+
+  private isRoomExpired(room: Room, nowMs = this.nowFn()): boolean {
+    const createdMs = Date.parse(room.created_at);
+    if (!Number.isFinite(createdMs)) return true;
+    return nowMs - createdMs >= this.roomExpiryMs;
+  }
+
+  private hasActiveHumanMember(members: RoomMember[]): boolean {
+    return members.some((m) => !m.is_bot && m.is_connected);
+  }
+
+  /**
+   * Returns safe, minimal summaries for joinable public lobby rooms.
+   * Never exposes room invitation codes, host UIDs, emails, member IDs, or secret role data.
+   */
+  listPublicRooms(): PublicRoomSummary[] {
+    const now = this.nowFn();
+    const summaries: PublicRoomSummary[] = [];
+
+    for (const room of this.rooms.values()) {
+      if (room.visibility !== 'public') continue;
+      if (room.status !== 'lobby') continue;
+      if (room.active_game_id !== null) continue;
+      if (this.isRoomExpired(room, now)) continue;
+
+      const members = this.roomMembers.get(room.id) ?? [];
+      if (members.length === 0 || members.length >= MAX_PLAYERS) continue;
+      if (!this.hasActiveHumanMember(members)) continue;
+
+      const host = members.find((m) => m.user_id === room.host_user_id);
+      const hostUsername =
+        host?.username ?? this.profiles.get(room.host_user_id)?.username ?? 'Host';
+
+      summaries.push({
+        id: room.id,
+        host_username: hostUsername,
+        player_count: members.length,
+        max_players: MAX_PLAYERS,
+        available_seats: MAX_PLAYERS - members.length,
+        created_at: room.created_at,
+        timer_preset: room.settings.timer_preset,
+        visibility: 'public',
+      });
+    }
+
+    summaries.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return summaries;
+  }
+
+  /**
+   * Joins a public lobby room strictly by room ID without exposing invitation codes.
+   * Uniformly rejects private, missing, expired, or inactive rooms with ROOM_NOT_FOUND
+   * so private room IDs cannot be probed or enumerated.
+   */
+  joinPublicRoom(userId: string, rawRoomId: string): Room {
+    this.checkJoinThrottle(userId);
+    const profile = this.profiles.get(userId);
+    if (!profile) {
+      throw new MafiaError('INVALID_USERNAME', 'Create a profile first.');
+    }
+
+    const roomId = rawRoomId.trim();
+    const now = this.nowFn();
+    const initialRoom = this.rooms.get(roomId);
+    if (
+      !initialRoom ||
+      initialRoom.visibility !== 'public' ||
+      this.isRoomExpired(initialRoom, now)
+    ) {
+      this.recordFailedJoin(userId);
+      throw new MafiaError('ROOM_NOT_FOUND', 'This public room is no longer available.');
+    }
+
+    if (this.joiningRooms.has(roomId)) {
+      throw new MafiaError('ROOM_FULL', 'Room capacity is updating. Please try again.');
+    }
+
+    this.joiningRooms.add(roomId);
+    try {
+      const room = this.rooms.get(roomId);
+      if (!room || room.visibility !== 'public' || this.isRoomExpired(room, now)) {
+        this.recordFailedJoin(userId);
+        throw new MafiaError('ROOM_NOT_FOUND', 'This public room is no longer available.');
+      }
+
+      const members = this.roomMembers.get(room.id) ?? [];
+      const existingMember = members.find((m) => m.user_id === userId);
+      if (existingMember) {
+        existingMember.is_connected = true;
+        existingMember.last_seen = now;
+        this.notifyRoom(room.id);
+        return room;
+      }
+
+      if (room.status !== 'lobby' || room.active_game_id !== null) {
+        throw new MafiaError('WRONG_PHASE', 'This room already started a match.');
+      }
+      if (!this.hasActiveHumanMember(members)) {
+        this.recordFailedJoin(userId);
+        throw new MafiaError('ROOM_NOT_FOUND', 'This public room is no longer available.');
+      }
+      if (members.length >= MAX_PLAYERS) {
+        throw new MafiaError('ROOM_FULL', 'Room is full (maximum 15 players).');
+      }
+
+      // Leave any other room only AFTER validating the destination room can be joined
+      const otherRoom = this.findUserActiveRoom(userId);
+      if (otherRoom && otherRoom.id !== room.id) {
+        this.leaveRoom(otherRoom.id, userId);
+      }
+
+      // Re-validate state and capacity atomically right before mutating members
+      const refreshedRoom = this.rooms.get(roomId);
+      const refreshedMembers = this.roomMembers.get(roomId) ?? [];
+      if (
+        !refreshedRoom ||
+        refreshedRoom.visibility !== 'public' ||
+        this.isRoomExpired(refreshedRoom, now) ||
+        !this.hasActiveHumanMember(refreshedMembers)
+      ) {
+        this.recordFailedJoin(userId);
+        throw new MafiaError('ROOM_NOT_FOUND', 'This public room is no longer available.');
+      }
+      if (refreshedRoom.status !== 'lobby' || refreshedRoom.active_game_id !== null) {
+        throw new MafiaError('WRONG_PHASE', 'This room already started a match.');
+      }
+      if (refreshedMembers.length >= MAX_PLAYERS) {
+        throw new MafiaError('ROOM_FULL', 'Room is full (maximum 15 players).');
+      }
+
+      refreshedMembers.push({
+        room_id: refreshedRoom.id,
+        user_id: userId,
+        username: profile.username,
+        avatar_id: profile.avatar_id,
+        is_bot: Boolean(profile.is_bot),
+        is_ready: Boolean(profile.is_bot),
+        is_connected: true,
+        last_seen: now,
+        joined_at: now,
+      });
+      this.roomMembers.set(refreshedRoom.id, refreshedMembers);
+      if (refreshedRoom.status === 'lobby' && !this.customRoleConfigRooms.has(refreshedRoom.id)) {
+        refreshedRoom.settings.role_config = getDefaultRoleConfig(refreshedMembers.length);
+      }
+      this.notifyRoom(refreshedRoom.id);
+      return refreshedRoom;
+    } finally {
+      this.joiningRooms.delete(roomId);
+    }
   }
 
   joinRoom(userId: string, rawCode: string): Room {
@@ -758,6 +955,27 @@ export class MafiaGameEngine {
     this.notifyRoom(roomId);
   }
 
+  updateRoomVisibility(
+    roomId: string,
+    hostId: string,
+    visibility: RoomVisibility
+  ): Room {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new MafiaError('ROOM_NOT_FOUND');
+    if (room.host_user_id !== hostId) {
+      throw new MafiaError('NOT_HOST', 'Only the room host can change room visibility.');
+    }
+    if (room.status !== 'lobby') {
+      throw new MafiaError('WRONG_PHASE', 'Room visibility cannot be changed after the game starts.');
+    }
+    if (visibility !== 'public' && visibility !== 'private') {
+      throw new MafiaError('INVALID_TARGET', 'Room visibility must be "public" or "private".');
+    }
+    room.visibility = visibility;
+    this.notifyRoom(roomId);
+    return room;
+  }
+
   updateRoomSettings(
     roomId: string,
     hostId: string,
@@ -765,12 +983,21 @@ export class MafiaGameEngine {
       timer_preset?: TimerPreset;
       reveal_role_on_death?: boolean;
       role_config?: RoleConfig;
+      enabled_roles?: Partial<RoomSettings['enabled_roles']>;
+      visibility?: RoomVisibility;
     }
   ): RoomSettings {
     const room = this.rooms.get(roomId);
     if (!room) throw new MafiaError('ROOM_NOT_FOUND');
     if (room.host_user_id !== hostId) throw new MafiaError('NOT_HOST');
     if (room.status !== 'lobby') throw new MafiaError('WRONG_PHASE');
+
+    if (patch.visibility !== undefined) {
+      if (patch.visibility !== 'public' && patch.visibility !== 'private') {
+        throw new MafiaError('INVALID_TARGET', 'Room visibility must be "public" or "private".');
+      }
+      room.visibility = patch.visibility;
+    }
 
     const members = this.roomMembers.get(roomId) ?? [];
     let nextRoleConfig = room.settings.role_config;
@@ -793,8 +1020,22 @@ export class MafiaGameEngine {
       typeof patch.reveal_role_on_death === 'boolean'
         ? patch.reveal_role_on_death
         : room.settings.reveal_role_on_death;
+    const nextEnabledRoles: RoomSettings['enabled_roles'] = {
+      bodyguard:
+        typeof patch.enabled_roles?.bodyguard === 'boolean'
+          ? patch.enabled_roles.bodyguard
+          : room.settings.enabled_roles.bodyguard,
+      jester:
+        typeof patch.enabled_roles?.jester === 'boolean'
+          ? patch.enabled_roles.jester
+          : room.settings.enabled_roles.jester,
+      serial_killer:
+        typeof patch.enabled_roles?.serial_killer === 'boolean'
+          ? patch.enabled_roles.serial_killer
+          : room.settings.enabled_roles.serial_killer,
+    };
 
-    room.settings = buildRoomSettings(preset, reveal, nextRoleConfig);
+    room.settings = buildRoomSettings(preset, reveal, nextRoleConfig, nextEnabledRoles);
     this.notifyRoom(roomId);
     return room.settings;
   }
@@ -847,7 +1088,11 @@ export class MafiaGameEngine {
       throw new MafiaError('INVALID_ROLE_CONFIG', roleValidation.errors[0]);
     }
 
-    const deck = shuffleArray(buildRoleDeck(members.length, roleConfig), this.rng);
+    const jesterEnabled = Boolean(room.settings.enabled_roles?.jester);
+    const deck = shuffleArray(
+      buildRoleDeck(members.length, roleConfig, { jester: jesterEnabled }),
+      this.rng,
+    );
     const orderedMembers = shuffleArray(members, this.rng);
 
     const gameId = randomId();
@@ -890,6 +1135,8 @@ export class MafiaGameEngine {
       day_number: 1,
       status: 'playing',
       winner: null,
+      jester_winner_user_id: null,
+      jester_enabled: jesterEnabled,
       started_at: new Date(now).toISOString(),
       ended_at: null,
       players,
@@ -1333,6 +1580,23 @@ export class MafiaGameEngine {
       if (changed) this.notifyRoom(room.id);
     }
 
+    // Remove expired lobby rooms
+    for (const [roomId, room] of Array.from(this.rooms.entries())) {
+      if (room.status === 'lobby' && !room.active_game_id && this.isRoomExpired(room, now)) {
+        const activeScopeKeys = computeActiveVoiceScopeKeys(room, null);
+        this.roomMembers.delete(roomId);
+        this.rooms.delete(roomId);
+        this.customRoleConfigRooms.delete(roomId);
+        this.emitVoiceLifecycle({
+          type: 'member_removed',
+          roomId,
+          userId: room.host_user_id,
+          activeScopeKeys,
+          roomClosed: true,
+        });
+      }
+    }
+
     // Advance due game phases
     for (const game of this.games.values()) {
       if (game.status === 'playing' && now >= game.phase_ends_at) {
@@ -1550,6 +1814,8 @@ export class MafiaGameEngine {
     const voteTallyPayload: VoteTallyPayload = { tally, outcome };
     this.pushEvent(game, 'vote_tally', voteTallyPayload);
 
+    let jesterVictoryPayload: JesterVictoryPayload | null = null;
+
     if (eliminatedUserId) {
       const victim = game.players.find((p) => p.user_id === eliminatedUserId && p.is_alive);
       if (victim) {
@@ -1570,6 +1836,15 @@ export class MafiaGameEngine {
           }
         }
 
+        // Jester individual victory triggers EXCLUSIVELY on daytime vote elimination
+        if (victimRole === 'jester' && outcome === 'eliminated') {
+          game.jester_winner_user_id = victim.user_id;
+          jesterVictoryPayload = {
+            user_id: victim.user_id,
+            username: victim.username,
+          };
+        }
+
         this.emitVoiceLifecycle({
           type: 'player_eliminated',
           roomId: game.room_id,
@@ -1587,8 +1862,12 @@ export class MafiaGameEngine {
     };
     this.pushEvent(game, 'elimination', eliminationPayload);
 
+    if (jesterVictoryPayload) {
+      this.pushEvent(game, 'jester_victory', jesterVictoryPayload);
+    }
+
     // Transition to elimination phase so clients see dramatic tally + ash animation
-    // Win check will run right after elimination beat (or immediately if forced in advancePhase)
+    // Main match continues even after a Jester victory!
     this.transitionToPhase(game, 'elimination');
   }
 
@@ -1624,19 +1903,20 @@ export class MafiaGameEngine {
   /**
    * Win conditions (§5.5):
    * - Town wins when all Mafia-team members are dead.
-   * - Mafia wins when alive Mafia-team count >= alive non-Mafia count.
+   * - Mafia wins when alive Mafia-team count >= alive Town-team count.
+   * - Independent/Neutral roles (e.g., Jester) are excluded from both counts.
    */
-  checkWinCondition(game: InternalGame): Team | null {
+  checkWinCondition(game: InternalGame): MatchWinner | null {
     const alive = game.players.filter((p) => p.is_alive);
     const aliveMafia = alive.filter((p) => game.roles[p.user_id]?.team === 'mafia').length;
-    const aliveTown = alive.length - aliveMafia;
+    const aliveTown = alive.filter((p) => game.roles[p.user_id]?.team === 'town').length;
 
     if (aliveMafia === 0) return 'town';
     if (aliveMafia >= aliveTown) return 'mafia';
     return null;
   }
 
-  private finishGame(game: InternalGame, winner: Team): void {
+  private finishGame(game: InternalGame, winner: MatchWinner): void {
     // Idempotency guard: never process or emit completion statistics twice for the same match
     if (game.status === 'finished') {
       return;
@@ -1661,7 +1941,10 @@ export class MafiaGameEngine {
 
       // Write game_history & player_stats (§6.3)
       if (!p.is_bot) {
-        const won = secret.team === winner;
+        const won =
+          secret.role === 'jester'
+            ? game.jester_winner_user_id === p.user_id
+            : secret.team === winner;
         const playerKills = game.kill_credits[p.user_id] ?? 0;
         const playerCorrectVotes = game.correct_vote_credits[p.user_id] ?? 0;
 
@@ -1682,8 +1965,13 @@ export class MafiaGameEngine {
         st.games_played += 1;
         if (won) {
           st.wins += 1;
-          if (secret.team === 'mafia') st.wins_as_mafia += 1;
-          else st.wins_as_town += 1;
+          if (secret.team === 'mafia') {
+            st.wins_as_mafia += 1;
+          } else if (secret.team === 'neutral') {
+            st.wins_as_jester = (st.wins_as_jester ?? 0) + 1;
+          } else {
+            st.wins_as_town += 1;
+          }
         }
         st.losses = Math.max(0, st.games_played - st.wins);
         st.win_rate =
@@ -1729,6 +2017,9 @@ export class MafiaGameEngine {
         room_id: game.room_id,
         room_code: room?.code ?? '------',
         winner_team: winner,
+        jester_enabled: game.jester_enabled,
+        jester_winner_user_id: game.jester_winner_user_id,
+        jester_won: Boolean(game.jester_winner_user_id),
         days_played: Math.max(1, game.day_number),
         player_count: game.players.length,
         human_count: completedHumanPlayers.length,
@@ -1892,6 +2183,7 @@ export class MafiaGameEngine {
         day_number: internalGame.day_number,
         status: internalGame.status,
         winner: internalGame.winner,
+        jester_winner_user_id: internalGame.jester_winner_user_id,
         started_at: internalGame.started_at,
         ended_at: internalGame.ended_at,
         players: internalGame.players.map((p) => ({ ...p })),

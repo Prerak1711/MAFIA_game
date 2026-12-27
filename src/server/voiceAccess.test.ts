@@ -14,6 +14,7 @@ function makeRoom(overrides: Partial<Room> = {}): Room {
     id: 'room-1',
     code: 'ABCDEF',
     host_user_id: 'u_host',
+    visibility: 'private',
     status: 'lobby',
     settings: buildRoomSettings('normal', true),
     created_at: '2026-01-01T00:00:00.000Z',

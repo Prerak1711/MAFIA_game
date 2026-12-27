@@ -15,8 +15,9 @@ export type {
   RoleStepperBounds,
 };
 
-export type Role = 'mafia' | 'godfather' | 'detective' | 'doctor' | 'civilian';
-export type Team = 'mafia' | 'town';
+export type Role = 'mafia' | 'godfather' | 'detective' | 'doctor' | 'civilian' | 'jester';
+export type Team = 'mafia' | 'town' | 'neutral';
+export type MatchWinner = 'mafia' | 'town';
 
 export type GamePhase =
   | 'lobby'
@@ -110,6 +111,7 @@ export function buildRoomSettings(
   preset: TimerPreset = 'normal',
   revealRoleOnDeath = true,
   roleConfig?: RoleConfig,
+  enabledRoles?: Partial<RoomSettings['enabled_roles']>,
 ): RoomSettings {
   return {
     timer_preset: preset,
@@ -117,9 +119,9 @@ export function buildRoomSettings(
     reveal_role_on_death: revealRoleOnDeath,
     role_config: roleConfig ? { ...roleConfig } : getDefaultRoleConfig(5),
     enabled_roles: {
-      bodyguard: false,
-      jester: false,
-      serial_killer: false,
+      bodyguard: Boolean(enabledRoles?.bodyguard),
+      jester: Boolean(enabledRoles?.jester),
+      serial_killer: Boolean(enabledRoles?.serial_killer),
     },
   };
 }
@@ -144,15 +146,29 @@ export interface RoomMember {
   joined_at: number;
 }
 
+export type RoomVisibility = 'public' | 'private';
+
 export interface Room {
   id: string;
   code: string;
   host_user_id: string;
+  visibility: RoomVisibility;
   status: 'lobby' | 'playing' | 'finished';
   settings: RoomSettings;
   created_at: string;
   active_game_id: string | null;
   voice_epoch?: number;
+}
+
+export interface PublicRoomSummary {
+  id: string;
+  host_username: string;
+  player_count: number;
+  max_players: number;
+  available_seats: number;
+  created_at: string;
+  timer_preset: TimerPreset;
+  visibility: 'public';
 }
 
 export type VoiceChannelKind =
@@ -232,8 +248,13 @@ export interface PlayerAfkPayload {
   afk_count: number;
 }
 
+export interface JesterVictoryPayload {
+  user_id: string;
+  username: string;
+}
+
 export interface GameOverPayload {
-  winner: Team;
+  winner: MatchWinner;
   roles: Array<{ user_id: string; role: Role }>;
 }
 
@@ -241,6 +262,7 @@ export type GameEventType =
   | 'night_result'
   | 'vote_tally'
   | 'elimination'
+  | 'jester_victory'
   | 'host_change'
   | 'player_afk'
   | 'game_over';
@@ -254,6 +276,7 @@ export interface GameEvent {
     | NightResultPayload
     | VoteTallyPayload
     | EliminationPayload
+    | JesterVictoryPayload
     | HostChangePayload
     | PlayerAfkPayload
     | GameOverPayload;
@@ -304,7 +327,8 @@ export interface GamePublicState {
   server_time: number;
   day_number: number;
   status: 'playing' | 'finished' | 'abandoned';
-  winner: Team | null;
+  winner: MatchWinner | null;
+  jester_winner_user_id: string | null;
   started_at: string;
   ended_at: string | null;
   players: GamePlayerPublic[];
@@ -334,7 +358,7 @@ export interface GameHistoryEntry {
   user_id: string;
   role: Role;
   team: Team;
-  winner: Team;
+  winner: MatchWinner;
   survived: boolean;
   won: boolean;
   days_played: number;
@@ -350,6 +374,7 @@ export interface PlayerStats {
   win_rate?: number;
   wins_as_mafia: number;
   wins_as_town: number;
+  wins_as_jester?: number;
   kills: number;
   correct_votes: number;
 }
