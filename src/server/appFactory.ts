@@ -1224,6 +1224,9 @@ export async function createMafiaServer(
         app.get('/404', (_req, res) => {
           res.status(404).sendFile(path.join(distDir, '404.html'));
         });
+        app.get('/how-to-play', (_req, res) => {
+          res.redirect(308, '/how-to-play-mafia');
+        });
         // Match Vercel cleanUrls: one address per page
         app.get(/^\/([a-z-]+)(\.html|\/)$/, (req, res, next) => {
           const slug = req.params[0];

@@ -50,7 +50,7 @@ test('Structured data contains truthful WebSite, VideoGame, and FAQPage entries 
   const schema = buildStructuredData();
   assert.equal(schema['@context'], 'https://schema.org');
   const types = schema['@graph'].map((node) => node['@type']);
-  assert.deepEqual(types, ['WebSite', 'VideoGame', 'FAQPage']);
+  assert.deepEqual(types, ['WebSite', ['VideoGame', 'WebApplication'], 'FAQPage']);
 
   const serialized = JSON.stringify(schema);
   assert.ok(!serialized.includes('aggregateRating'), 'Must not invent aggregateRating');

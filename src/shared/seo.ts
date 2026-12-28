@@ -3,7 +3,7 @@ import { getRoleLimitsForPlayerCount } from './roleConfig';
 export const SEO_CONFIG = {
   siteName: 'MafiaG',
   canonicalUrl: 'https://www.mafiag.me/',
-  title: 'MafiaG — Free Online Multiplayer Mafia Game',
+  title: 'Play Mafia Online Free with Friends | MafiaG',
   description:
     'Play Mafia online with friends in MafiaG, a free browser social deduction party game for 5–15 players with private rooms, secret roles, and voice chat.',
   ogImageUrl: 'https://www.mafiag.me/og-image.jpg',
@@ -155,19 +155,19 @@ export function buildStructuredData() {
         inLanguage: 'en',
       },
       {
-        '@type': 'VideoGame',
+        '@type': ['VideoGame', 'WebApplication'],
         '@id': `${SEO_CONFIG.canonicalUrl}#game`,
         name: SEO_CONFIG.siteName,
         alternateName: 'MafiaG Online Mafia Game',
         url: SEO_CONFIG.canonicalUrl,
         image: SEO_CONFIG.ogImageUrl,
         description:
-          'A free browser multiplayer Mafia social deduction party game for 5–15 players with private 6-character room codes, customizable secret roles, server-authoritative game phases, private chat channels, voting, and voice chat support.',
-        genre: ['Social Deduction', 'Party Game', 'Strategy'],
-        gamePlatform: 'Web Browser',
+          'Free browser social deduction party game for 5–15 players with private rooms, secret roles and voice chat.',
+        genre: ['Social deduction', 'Party game'],
         applicationCategory: 'GameApplication',
         operatingSystem: 'Any',
-        playMode: ['MultiPlayer', 'CoOp'],
+        gamePlatform: 'Web browser',
+        playMode: 'https://schema.org/MultiPlayer',
         numberOfPlayers: {
           '@type': 'QuantitativeValue',
           minValue: 5,

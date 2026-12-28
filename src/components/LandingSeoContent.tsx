@@ -341,20 +341,23 @@ export const LandingSeoContent: React.FC<LandingSeoContentProps> = ({
             </p>
           </div>
           <nav
-            aria-label="Page sections"
+            aria-label="Game guides"
             className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-[#A0A0AB]"
           >
-            <a href="#about" className="hover:text-[#F1D98C] transition-colors">
-              About
+            <a href="/play-mafia-online" className="hover:text-[#F1D98C] transition-colors">
+              Play online
             </a>
-            <a href="#how-to-play" className="hover:text-[#F1D98C] transition-colors">
-              How to Play
+            <a href="/mafia-game-with-friends" className="hover:text-[#F1D98C] transition-colors">
+              With friends
             </a>
-            <a href="#roles" className="hover:text-[#F1D98C] transition-colors">
-              Roles & Limits
+            <a href="/how-to-play-mafia" className="hover:text-[#F1D98C] transition-colors">
+              Rules
             </a>
-            <a href="#faq" className="hover:text-[#F1D98C] transition-colors">
-              FAQ
+            <a href="/mafia-game-roles" className="hover:text-[#F1D98C] transition-colors">
+              Role guide
+            </a>
+            <a href="/online-social-deduction-games" className="hover:text-[#F1D98C] transition-colors">
+              Social deduction
             </a>
           </nav>
         </div>

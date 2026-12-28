@@ -1,6 +1,13 @@
 {
   "cleanUrls": true,
   "trailingSlash": false,
+  "redirects": [
+    {
+      "source": "/how-to-play",
+      "destination": "/how-to-play-mafia",
+      "permanent": true
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
