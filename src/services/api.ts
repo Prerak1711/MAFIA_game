@@ -409,27 +409,36 @@ export const mafiaApi = {
 
   leaveRoom: (roomId: string) =>
     runWithFallback(
-      () => apiRequest<{ ok: boolean }>(`/api/rooms/${roomId}/leave`, { method: 'POST' }),
+      () =>
+        apiRequest<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(roomId)}/leave`, {
+          method: 'POST',
+        }),
       (userId) => getLocalRuntime().leaveRoom(userId, roomId)
     ),
 
   setReady: (roomId: string, is_ready: boolean) =>
     runWithFallback(
       () =>
-        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/ready`, {
-          method: 'POST',
-          body: { is_ready },
-        }),
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/rooms/${encodeURIComponent(roomId)}/ready`,
+          {
+            method: 'POST',
+            body: { is_ready },
+          }
+        ),
       (userId) => getLocalRuntime().setReady(userId, roomId, is_ready)
     ),
 
   kickMember: (roomId: string, target_user_id: string) =>
     runWithFallback(
       () =>
-        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/kick`, {
-          method: 'POST',
-          body: { target_user_id },
-        }),
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/rooms/${encodeURIComponent(roomId)}/kick`,
+          {
+            method: 'POST',
+            body: { target_user_id },
+          }
+        ),
       (userId) => getLocalRuntime().kickMember(userId, roomId, target_user_id)
     ),
 
@@ -445,10 +454,13 @@ export const mafiaApi = {
   ) =>
     runWithFallback(
       () =>
-        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/settings`, {
-          method: 'POST',
-          body: patch,
-        }),
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/rooms/${encodeURIComponent(roomId)}/settings`,
+          {
+            method: 'POST',
+            body: patch,
+          }
+        ),
       (userId) => getLocalRuntime().updateSettings(userId, roomId, patch)
     ),
 
@@ -456,7 +468,7 @@ export const mafiaApi = {
     runWithFallback(
       () =>
         apiRequest<{ added: number; snapshot: ClientGameSnapshot }>(
-          `/api/rooms/${roomId}/bots`,
+          `/api/rooms/${encodeURIComponent(roomId)}/bots`,
           {
             method: 'POST',
             body: { count },
@@ -468,25 +480,31 @@ export const mafiaApi = {
   startGame: (roomId: string) =>
     runWithFallback(
       () =>
-        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/start`, {
-          method: 'POST',
-        }),
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/rooms/${encodeURIComponent(roomId)}/start`,
+          {
+            method: 'POST',
+          }
+        ),
       (userId) => getLocalRuntime().startGame(userId, roomId)
     ),
 
   playAgain: (roomId: string) =>
     runWithFallback(
       () =>
-        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/rooms/${roomId}/play-again`, {
-          method: 'POST',
-        }),
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/rooms/${encodeURIComponent(roomId)}/play-again`,
+          {
+            method: 'POST',
+          }
+        ),
       (userId) => getLocalRuntime().playAgain(userId, roomId)
     ),
 
   sendReaction: (roomId: string, emoji: string, target_name?: string) =>
     runWithFallback(
       () =>
-        apiRequest<{ ok: boolean }>(`/api/rooms/${roomId}/reaction`, {
+        apiRequest<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(roomId)}/reaction`, {
           method: 'POST',
           body: { emoji, target_name },
         }),
@@ -497,7 +515,7 @@ export const mafiaApi = {
     runWithFallback(
       () =>
         apiRequest<{ snapshot: ClientGameSnapshot }>(
-          `/api/games/${gameId}/night-action`,
+          `/api/games/${encodeURIComponent(gameId)}/night-action`,
           {
             method: 'POST',
             body: { action, target_id },
@@ -509,10 +527,13 @@ export const mafiaApi = {
   castVote: (gameId: string, target_id: string | null) =>
     runWithFallback(
       () =>
-        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/games/${gameId}/vote`, {
-          method: 'POST',
-          body: { target_id },
-        }),
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/games/${encodeURIComponent(gameId)}/vote`,
+          {
+            method: 'POST',
+            body: { target_id },
+          }
+        ),
       (userId) => getLocalRuntime().castVote(userId, gameId, target_id)
     ),
 
@@ -520,7 +541,7 @@ export const mafiaApi = {
     runWithFallback(
       () =>
         apiRequest<{ snapshot: ClientGameSnapshot }>(
-          `/api/games/${gameId}/role-reveal-ready`,
+          `/api/games/${encodeURIComponent(gameId)}/role-reveal-ready`,
           { method: 'POST' }
         ),
       (userId) => getLocalRuntime().markRoleRevealReady(userId, gameId)
@@ -530,7 +551,7 @@ export const mafiaApi = {
     runWithFallback(
       () =>
         apiRequest<{ snapshot: ClientGameSnapshot }>(
-          `/api/games/${gameId}/discussion-ready`,
+          `/api/games/${encodeURIComponent(gameId)}/discussion-ready`,
           { method: 'POST' }
         ),
       (userId) => getLocalRuntime().markDiscussionReady(userId, gameId)
@@ -539,30 +560,39 @@ export const mafiaApi = {
   sendMessage: (gameId: string, channel: ChatChannel, body: string) =>
     runWithFallback(
       () =>
-        apiRequest<{ message: unknown }>(`/api/games/${gameId}/messages`, {
-          method: 'POST',
-          body: { channel, body },
-        }),
+        apiRequest<{ message: unknown }>(
+          `/api/games/${encodeURIComponent(gameId)}/messages`,
+          {
+            method: 'POST',
+            body: { channel, body },
+          }
+        ),
       (userId) => getLocalRuntime().sendMessage(userId, gameId, channel, body)
     ),
 
   advancePhase: (gameId: string, expected_phase?: GamePhase) =>
     runWithFallback(
       () =>
-        apiRequest<{ snapshot: ClientGameSnapshot }>(`/api/games/${gameId}/advance`, {
-          method: 'POST',
-          body: { expected_phase },
-        }),
+        apiRequest<{ snapshot: ClientGameSnapshot }>(
+          `/api/games/${encodeURIComponent(gameId)}/advance`,
+          {
+            method: 'POST',
+            body: { expected_phase },
+          }
+        ),
       (userId) => getLocalRuntime().advancePhase(userId, gameId, expected_phase)
     ),
 
   getVoiceToken: (roomId: string) =>
     runWithFallback<VoiceTokenResponse>(
       () =>
-        apiRequest<VoiceTokenResponse>(`/api/rooms/${roomId}/voice/token`, {
-          method: 'POST',
-          body: {},
-        }),
+        apiRequest<VoiceTokenResponse>(
+          `/api/rooms/${encodeURIComponent(roomId)}/voice/token`,
+          {
+            method: 'POST',
+            body: {},
+          }
+        ),
       () => ({
         allowed: false,
         channel_kind: 'none',

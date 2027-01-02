@@ -51,6 +51,7 @@ import {
   validateChatChannelInput,
   validateEnabledRolesInput,
   validateEntityId,
+  validateExpectedDay,
   validateExpectedPhase,
   validateNightActionInput,
   validateReactionInput,
@@ -67,7 +68,10 @@ import {
   type VoiceSyncEventPayload,
 } from '../shared/types.ts';
 
-const DEFAULT_ALLOWED_ORIGINS = ['https://mafiagame-mu.vercel.app'];
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://mafiagame-mu.vercel.app',
+  'https://www.mafiag.me',
+];
 const DEV_ALLOWED_ORIGINS = [
   'http://localhost:3000',
   'http://127.0.0.1:3000',
@@ -76,7 +80,13 @@ const DEV_ALLOWED_ORIGINS = [
 ];
 
 const MAX_SOCKETS_PER_UID = 5;
+const MAX_SOCKETS_PER_IP = 15;
+const MAX_TOTAL_SOCKETS = 2000;
 const WS_MAX_PAYLOAD_BYTES = 4096;
+const WS_MAX_MESSAGES_PER_WINDOW = 20;
+const WS_MESSAGE_WINDOW_MS = 10_000;
+const WS_MAX_BUFFERED_BYTES = 256 * 1024;
+const MAX_CACHE_ENTRIES = 5_000;
 
 export function buildAllowedOrigins(isProduction: boolean, extraOrigins: string[] = []): Set<string> {
   const configured = [
@@ -156,6 +166,37 @@ function logServerError(context: {
   );
 }
 
+function logSecurityEvent(
+  event: string,
+  details: Record<string, string | number | boolean | undefined>
+): void {
+  console.warn(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'warn',
+      category: 'security',
+      event,
+      ...details,
+    })
+  );
+}
+
+function extractTrustedClientIp(req: http.IncomingMessage): string {
+  const forwardedFor = req.headers['x-forwarded-for'];
+  if (typeof forwardedFor === 'string' && forwardedFor.trim().length > 0) {
+    // Behind a single trusted reverse proxy (trust proxy = 1), the rightmost hop
+    // is the peer IP appended by the proxy; leftmost hops are client-spoofable.
+    const parts = forwardedFor
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return normalizeClientIp(parts[parts.length - 1]);
+    }
+  }
+  return normalizeClientIp(req.socket.remoteAddress);
+}
+
 function writeUpgradeHttpError(
   socket: Duplex,
   statusCode: number,
@@ -226,8 +267,10 @@ export async function createMafiaServer(
     nowFn,
   });
 
-  // Track active WebSockets per verified Firebase UID for isolated per-user delivery
+  // Track active WebSockets per verified Firebase UID and client IP for isolated delivery & caps
   const clientSockets = new Map<string, Set<WebSocket>>();
+  const socketsByIp = new Map<string, Set<WebSocket>>();
+  const socketAlive = new WeakMap<WebSocket, boolean>();
 
   const resolvedVoiceAdapter: VoiceTransportAdapter | null = (() => {
     if (options.voiceAdapter !== undefined) return options.voiceAdapter;
@@ -241,6 +284,25 @@ export async function createMafiaServer(
   const pendingMatchWrites = new Set<Promise<void>>();
   const persistedMatchIds = new Set<string>();
   const verifiedEmailsByUid = new Map<string, string>();
+
+  function rememberVerifiedEmail(uid: string, email: string): void {
+    if (verifiedEmailsByUid.has(uid)) {
+      verifiedEmailsByUid.delete(uid);
+    } else if (verifiedEmailsByUid.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = verifiedEmailsByUid.keys().next().value;
+      if (oldestKey !== undefined) verifiedEmailsByUid.delete(oldestKey);
+    }
+    verifiedEmailsByUid.set(uid, email);
+  }
+
+  function markMatchPersisted(matchId: string): void {
+    if (!persistedMatchIds.has(matchId) && persistedMatchIds.size >= MAX_CACHE_ENTRIES) {
+      const oldestId = persistedMatchIds.values().next().value;
+      if (oldestId !== undefined) persistedMatchIds.delete(oldestId);
+    }
+    persistedMatchIds.add(matchId);
+  }
+
   let lastDbHealth: {
     ok: boolean;
     schemaReady: boolean;
@@ -344,7 +406,7 @@ export async function createMafiaServer(
     if (!database?.isConfigured) return;
     // Process-level deduplication backed by DB-level primary key + unique constraints
     if (persistedMatchIds.has(event.match_id)) return;
-    persistedMatchIds.add(event.match_id);
+    markMatchPersisted(event.match_id);
 
     const job = (async () => {
       if (!(await isDatabaseReadyForRequests())) {
@@ -443,9 +505,17 @@ export async function createMafiaServer(
     if (!sockets || sockets.size === 0) return;
     const serialized = JSON.stringify(payload);
     for (const ws of sockets) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(serialized);
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (ws.bufferedAmount > WS_MAX_BUFFERED_BYTES) {
+        logSecurityEvent('ws_slow_consumer_terminated', { uid: userId });
+        try {
+          ws.terminate();
+        } catch {
+          // Ignore terminate errors
+        }
+        continue;
       }
+      ws.send(serialized);
     }
   }
 
@@ -487,7 +557,7 @@ export async function createMafiaServer(
     const uid = requireVerifiedUid(req);
     const verifiedEmail = req.auth?.email ?? null;
     if (verifiedEmail) {
-      verifiedEmailsByUid.set(uid, verifiedEmail);
+      rememberVerifiedEmail(uid, verifiedEmail);
     }
 
     const candidate =
@@ -567,7 +637,11 @@ export async function createMafiaServer(
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+    }
     if (isProduction || req.secure) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
@@ -593,6 +667,10 @@ export async function createMafiaServer(
       if (isAllowed || !origin) {
         res.sendStatus(204);
       } else {
+        logSecurityEvent('cors_denied', {
+          origin: origin.slice(0, 120),
+          path: req.path,
+        });
         res.status(403).json({
           error: { code: 'CORS_DENIED', message: 'Origin not allowed.' },
         });
@@ -645,7 +723,7 @@ export async function createMafiaServer(
         database_configured: true,
         database_connected: Boolean(result?.ok),
         database_schema_ready: Boolean(result?.schemaReady),
-        ...(result?.missingTables && result.missingTables.length > 0
+        ...(result?.missingTables && result.missingTables.length > 0 && !isProduction
           ? { missing_tables: result.missingTables }
           : {}),
         ...(result?.error && !isProduction ? { database_issue: result.error } : {}),
@@ -662,7 +740,7 @@ export async function createMafiaServer(
         ? {
             database_connected: lastDbHealth.ok,
             database_schema_ready: lastDbHealth.schemaReady,
-            ...(lastDbHealth.missingTables.length > 0
+            ...(lastDbHealth.missingTables.length > 0 && !isProduction
               ? { missing_tables: lastDbHealth.missingTables }
               : {}),
           }
@@ -698,7 +776,7 @@ export async function createMafiaServer(
     try {
       const uid = requireVerifiedUid(req);
       const verifiedEmail = req.auth?.email ?? null;
-      if (verifiedEmail) verifiedEmailsByUid.set(uid, verifiedEmail);
+      if (verifiedEmail) rememberVerifiedEmail(uid, verifiedEmail);
 
       const body = isPlainObject(req.body) ? req.body : {};
       const username = validateUsernameInput(body.username);
@@ -730,7 +808,7 @@ export async function createMafiaServer(
   app.get('/api/profile', requireAuth, rateLimiter.middleware('authProfile'), async (req, res) => {
     try {
       const uid = requireVerifiedUid(req);
-      if (req.auth?.email) verifiedEmailsByUid.set(uid, req.auth.email);
+      if (req.auth?.email) rememberVerifiedEmail(uid, req.auth.email);
 
       await flushPendingPersistence();
 
@@ -1104,10 +1182,21 @@ export async function createMafiaServer(
       const body = isPlainObject(req.body) ? req.body : {};
       const action = validateNightActionInput(body.action);
       const targetId = validateEntityId(body.target_id, 'INVALID_TARGET');
-      engine.submitNightAction(gameId, uid, action, targetId);
+      const expectedPhase = validateExpectedPhase(body.expected_phase);
+      const expectedDay = validateExpectedDay(body.expected_day);
+      engine.submitNightAction(gameId, uid, action, targetId, {
+        phase: expectedPhase,
+        day: expectedDay,
+      });
       const snapshot = engine.getClientSnapshot(roomId, uid);
       res.json({ snapshot });
     } catch (err) {
+      if (err instanceof MafiaError && err.code === 'WRONG_PHASE') {
+        logSecurityEvent('game_action_phase_rejected', {
+          action: 'night-action',
+          uid: req.auth?.uid,
+        });
+      }
       handleError(req, res, err);
     }
   });
@@ -1122,10 +1211,21 @@ export async function createMafiaServer(
         body.target_id === null || body.target_id === undefined
           ? null
           : validateEntityId(body.target_id, 'INVALID_TARGET');
-      engine.castVote(gameId, uid, targetId);
+      const expectedPhase = validateExpectedPhase(body.expected_phase);
+      const expectedDay = validateExpectedDay(body.expected_day);
+      engine.castVote(gameId, uid, targetId, {
+        phase: expectedPhase,
+        day: expectedDay,
+      });
       const snapshot = engine.getClientSnapshot(roomId, uid);
       res.json({ snapshot });
     } catch (err) {
+      if (err instanceof MafiaError && err.code === 'WRONG_PHASE') {
+        logSecurityEvent('game_action_phase_rejected', {
+          action: 'vote',
+          uid: req.auth?.uid,
+        });
+      }
       handleError(req, res, err);
     }
   });
@@ -1156,7 +1256,7 @@ export async function createMafiaServer(
     }
   });
 
-  app.post('/api/games/:gameId/messages', requireAuth, rateLimiter.middleware('gameAction'), (req, res) => {
+  app.post('/api/games/:gameId/messages', requireAuth, rateLimiter.middleware('chatMessage'), (req, res) => {
     try {
       const uid = requireVerifiedUid(req);
       const gameId = validateEntityId(req.params.gameId, 'NOT_IN_ROOM');
@@ -1164,7 +1264,12 @@ export async function createMafiaServer(
       const body = isPlainObject(req.body) ? req.body : {};
       const channel = validateChatChannelInput(body.channel);
       const text = validateChatBodyInput(body.body);
-      const message = engine.sendMessage(gameId, uid, channel, text);
+      const expectedPhase = validateExpectedPhase(body.expected_phase);
+      const expectedDay = validateExpectedDay(body.expected_day);
+      const message = engine.sendMessage(gameId, uid, channel, text, {
+        phase: expectedPhase,
+        day: expectedDay,
+      });
       res.json({ message });
     } catch (err) {
       handleError(req, res, err);
@@ -1234,7 +1339,9 @@ export async function createMafiaServer(
           const query = req.originalUrl.slice(req.path.length);
           res.redirect(308, (slug === 'index' ? '/' : `/${slug}`) + query);
         });
-        app.use(express.static(distDir, { extensions: ['html'], redirect: false }));
+        app.use(
+          express.static(distDir, { extensions: ['html'], redirect: false, dotfiles: 'ignore' })
+        );
         app.get('*', (req, res) => {
           if (req.path === '/') return res.sendFile(indexHtmlPath);
           res.status(404).sendFile(path.join(distDir, '404.html'));
@@ -1253,6 +1360,7 @@ export async function createMafiaServer(
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: WS_MAX_PAYLOAD_BYTES,
+    perMessageDeflate: false,
     handleProtocols: (protocols) => {
       // Echo only the application subprotocol, never the bearer.<token> entry
       if (protocols.has(WS_SUBPROTOCOL)) {
@@ -1262,7 +1370,11 @@ export async function createMafiaServer(
     },
   });
 
-  function attachAuthenticatedSocket(ws: WebSocket, verifiedUser: VerifiedFirebaseUser): void {
+  function attachAuthenticatedSocket(
+    ws: WebSocket,
+    verifiedUser: VerifiedFirebaseUser,
+    clientIp: string
+  ): void {
     const uid = verifiedUser.uid;
     let set = clientSockets.get(uid);
     if (!set) {
@@ -1284,6 +1396,20 @@ export async function createMafiaServer(
     }
     set.add(ws);
 
+    let ipSet = socketsByIp.get(clientIp);
+    if (!ipSet) {
+      ipSet = new Set();
+      socketsByIp.set(clientIp, ipSet);
+    }
+    ipSet.add(ws);
+
+    socketAlive.set(ws, true);
+    ws.on('pong', () => {
+      socketAlive.set(ws, true);
+    });
+
+    let msgTimestamps: number[] = [];
+
     const activeRoom = engine.findUserActiveRoom(uid);
     if (activeRoom && engine.isRoomMember(activeRoom.id, uid)) {
       engine.heartbeat(activeRoom.id, uid, true);
@@ -1296,6 +1422,19 @@ export async function createMafiaServer(
     }
 
     ws.on('message', (raw) => {
+      const now = nowFn();
+      msgTimestamps = msgTimestamps.filter((ts) => now - ts < WS_MESSAGE_WINDOW_MS);
+      if (msgTimestamps.length >= WS_MAX_MESSAGES_PER_WINDOW) {
+        logSecurityEvent('ws_message_flood', { uid, ip: clientIp });
+        try {
+          ws.close(1008, 'Message rate limit exceeded');
+        } catch {
+          // Ignore close errors
+        }
+        return;
+      }
+      msgTimestamps.push(now);
+
       try {
         const text = typeof raw === 'string' ? raw : Buffer.from(raw as Buffer).toString('utf8');
         if (text.length > WS_MAX_PAYLOAD_BYTES) {
@@ -1324,6 +1463,13 @@ export async function createMafiaServer(
           clientSockets.delete(uid);
         }
       }
+      const ips = socketsByIp.get(clientIp);
+      if (ips) {
+        ips.delete(ws);
+        if (ips.size === 0) {
+          socketsByIp.delete(clientIp);
+        }
+      }
     });
   }
 
@@ -1342,25 +1488,37 @@ export async function createMafiaServer(
       return;
     }
 
-    // 1. Validate Origin header when provided (all browser WebSocket clients send Origin)
+    // 1. Validate Origin header (required in production; validated when present in non-prod tests)
     const rawOrigin = req.headers.origin;
     if (typeof rawOrigin === 'string') {
       const normalizedOrigin = rawOrigin.trim().replace(/\/$/, '');
       if (!allowedOrigins.has(normalizedOrigin) && !isSameOriginHost(normalizedOrigin, req.headers.host)) {
+        logSecurityEvent('ws_origin_rejected', { origin: normalizedOrigin.slice(0, 120) });
         writeUpgradeHttpError(socket, 403, 'Forbidden');
         return;
       }
+    } else if (isProduction) {
+      logSecurityEvent('ws_origin_missing', { path: pathname });
+      writeUpgradeHttpError(socket, 403, 'Forbidden');
+      return;
     }
 
-    // 2. Enforce IP-based WebSocket handshake rate limit before token verification
-    const forwardedFor = req.headers['x-forwarded-for'];
-    const clientIp = normalizeClientIp(
-      typeof forwardedFor === 'string'
-        ? forwardedFor.split(',')[0]
-        : req.socket.remoteAddress
-    );
+    // 2. Enforce global and per-IP active WebSocket caps and IP handshake rate limit
+    const clientIp = extractTrustedClientIp(req);
+    if (wss.clients.size >= MAX_TOTAL_SOCKETS) {
+      logSecurityEvent('ws_global_cap_hit', { ip: clientIp });
+      writeUpgradeHttpError(socket, 503, 'Service Unavailable');
+      return;
+    }
+    if ((socketsByIp.get(clientIp)?.size ?? 0) >= MAX_SOCKETS_PER_IP) {
+      logSecurityEvent('ws_ip_cap_hit', { ip: clientIp });
+      writeUpgradeHttpError(socket, 429, 'Too Many Requests');
+      return;
+    }
+
     const ipLimit = await rateLimiter.check('wsConnect', { ip: clientIp });
     if (!ipLimit.allowed) {
+      logSecurityEvent('ws_ip_rate_limited', { ip: clientIp });
       writeUpgradeHttpError(socket, 429, 'Too Many Requests', {
         'Retry-After': String(ipLimit.retryAfterSec),
       });
@@ -1370,6 +1528,7 @@ export async function createMafiaServer(
     // 3. Extract Firebase ID token strictly from Authorization or Sec-WebSocket-Protocol
     const token = extractWebSocketToken(req);
     if (!token) {
+      logSecurityEvent('ws_auth_missing', { ip: clientIp });
       writeUpgradeHttpError(socket, 401, 'Unauthorized');
       return;
     }
@@ -1382,6 +1541,7 @@ export async function createMafiaServer(
       if (err instanceof AuthVerificationError && err.status === 503) {
         writeUpgradeHttpError(socket, 503, 'Service Unavailable');
       } else {
+        logSecurityEvent('ws_auth_failed', { ip: clientIp });
         writeUpgradeHttpError(socket, 401, 'Unauthorized');
       }
       return;
@@ -1392,6 +1552,7 @@ export async function createMafiaServer(
       uid: verifiedUser.uid,
     });
     if (!uidLimit.allowed) {
+      logSecurityEvent('ws_uid_rate_limited', { uid: verifiedUser.uid });
       writeUpgradeHttpError(socket, 429, 'Too Many Requests', {
         'Retry-After': String(uidLimit.retryAfterSec),
       });
@@ -1400,7 +1561,7 @@ export async function createMafiaServer(
 
     // 6. Upgrade connection and bind exclusively to verified UID
     wss.handleUpgrade(req, socket, head, (ws) => {
-      attachAuthenticatedSocket(ws, verifiedUser);
+      attachAuthenticatedSocket(ws, verifiedUser, clientIp);
     });
   });
 
@@ -1409,12 +1570,20 @@ export async function createMafiaServer(
   let gameTickTimer: ReturnType<typeof setInterval> | null = null;
 
   if (timersEnabled) {
-    // Protocol-level WebSocket keepalive every 30s for Render reverse proxy stability
+    // Protocol-level WebSocket keepalive + zombie socket reaping every 30s
     wsKeepaliveTimer = setInterval(() => {
       for (const client of wss.clients) {
-        if (client.readyState === WebSocket.OPEN) {
-          client.ping();
+        if (client.readyState !== WebSocket.OPEN) continue;
+        if (socketAlive.get(client) === false) {
+          try {
+            client.terminate();
+          } catch {
+            // Ignore terminate errors
+          }
+          continue;
         }
+        socketAlive.set(client, false);
+        client.ping();
       }
     }, 30_000);
 
@@ -1437,6 +1606,7 @@ export async function createMafiaServer(
       }
     }
     clientSockets.clear();
+    socketsByIp.clear();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
     if (server.listening) {
       await new Promise<void>((resolve, reject) =>

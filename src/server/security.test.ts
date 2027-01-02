@@ -1123,4 +1123,524 @@ test('14. Custom role configuration API enforces host-only control, backend vali
   }
 });
 
+test('15. Anti-replay rejects stale expected_day and expected_phase on night-action, vote, and messages', async () => {
+  const h = await startTestServer();
+  try {
+    const tokens = [TOK.host, TOK.p2, TOK.p3, TOK.p4, TOK.p5];
+    const uids = ['uid_host', 'uid_p2', 'uid_p3', 'uid_p4', 'uid_p5'];
+    for (let i = 0; i < tokens.length; i++) {
+      await apiJson(h.baseUrl, '/api/profile', {
+        method: 'POST',
+        token: tokens[i],
+        body: { username: `Replay${i}`, avatar_id: i },
+      });
+    }
+
+    const createRes = await apiJson<{ room: { id: string; code: string } }>(
+      h.baseUrl,
+      '/api/rooms',
+      { method: 'POST', token: TOK.host, body: { timer_preset: 'fast' } }
+    );
+    const { id: roomId, code } = createRes.body.room;
+
+    for (const tok of tokens.slice(1)) {
+      await apiJson(h.baseUrl, '/api/rooms/join', {
+        method: 'POST',
+        token: tok,
+        body: { code },
+      });
+      await apiJson(h.baseUrl, `/api/rooms/${roomId}/ready`, {
+        method: 'POST',
+        token: tok,
+        body: { is_ready: true },
+      });
+    }
+
+    const startRes = await apiJson<{ snapshot: ClientGameSnapshot }>(
+      h.baseUrl,
+      `/api/rooms/${roomId}/start`,
+      { method: 'POST', token: TOK.host }
+    );
+    const gameId = startRes.body.snapshot.game!.id;
+
+    // Move directly to night (day 1) — role_reveal fast timer is 15s
+    h.advanceClock(20_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'role_reveal' },
+    });
+
+    const game = h.instance.engine.games.get(gameId)!;
+    const mafiaUid = uids.find((u) => game.roles[u].team === 'mafia')!;
+    const townUid = uids.find((u) => game.roles[u].team === 'town')!;
+    const mafiaTok = tokens[uids.indexOf(mafiaUid)];
+    const townTok = tokens[uids.indexOf(townUid)];
+
+    // Stale expected_day on night-action -> 409 WRONG_PHASE
+    const staleNight = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/games/${gameId}/night-action`,
+      {
+        method: 'POST',
+        token: mafiaTok,
+        body: { action: 'kill', target_id: townUid, expected_phase: 'night', expected_day: 2 },
+      }
+    );
+    assert.equal(staleNight.status, 409);
+    assert.equal(staleNight.body.error.code, 'WRONG_PHASE');
+
+    // Stale expected_phase on Mafia whisper -> 409 WRONG_PHASE
+    const staleMsg = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/games/${gameId}/messages`,
+      {
+        method: 'POST',
+        token: mafiaTok,
+        body: { channel: 'mafia', body: 'Hello', expected_phase: 'discussion', expected_day: 1 },
+      }
+    );
+    assert.equal(staleMsg.status, 409);
+    assert.equal(staleMsg.body.error.code, 'WRONG_PHASE');
+
+    // Advance to voting
+    h.advanceClock(60_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'night' },
+    });
+    h.advanceClock(60_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'morning' },
+    });
+    h.advanceClock(120_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'discussion' },
+    });
+
+    // Stale expected_day on vote -> 409 WRONG_PHASE
+    const staleVote = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/games/${gameId}/vote`,
+      {
+        method: 'POST',
+        token: townTok,
+        body: { target_id: mafiaUid, expected_phase: 'voting', expected_day: 9 },
+      }
+    );
+    assert.equal(staleVote.status, 409);
+    assert.equal(staleVote.body.error.code, 'WRONG_PHASE');
+  } finally {
+    await h.close();
+  }
+});
+
+test('16. Eliminated players cannot speak in day or mafia chat, vote, or submit night actions', async () => {
+  const h = await startTestServer();
+  try {
+    const tokens = [TOK.host, TOK.p2, TOK.p3, TOK.p4, TOK.p5, TOK.p6];
+    const uids = ['uid_host', 'uid_p2', 'uid_p3', 'uid_p4', 'uid_p5', 'uid_p6'];
+    for (let i = 0; i < tokens.length; i++) {
+      await apiJson(h.baseUrl, '/api/profile', {
+        method: 'POST',
+        token: tokens[i],
+        body: { username: `Ghost${i}`, avatar_id: i },
+      });
+    }
+    const createRes = await apiJson<{ room: { id: string; code: string } }>(
+      h.baseUrl,
+      '/api/rooms',
+      {
+        method: 'POST',
+        token: TOK.host,
+        body: { timer_preset: 'fast' },
+      }
+    );
+    const { id: roomId, code } = createRes.body.room;
+    for (const tok of tokens.slice(1)) {
+      await apiJson(h.baseUrl, '/api/rooms/join', { method: 'POST', token: tok, body: { code } });
+      await apiJson(h.baseUrl, `/api/rooms/${roomId}/ready`, {
+        method: 'POST',
+        token: tok,
+        body: { is_ready: true },
+      });
+    }
+    const cfgRes = await apiJson(h.baseUrl, `/api/rooms/${roomId}/settings`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { role_config: { mafia: 2, doctor: 1, detective: 1 } },
+    });
+    assert.equal(cfgRes.status, 200);
+    const startRes = await apiJson<{ snapshot: ClientGameSnapshot }>(
+      h.baseUrl,
+      `/api/rooms/${roomId}/start`,
+      { method: 'POST', token: TOK.host }
+    );
+    const gameId = startRes.body.snapshot.game!.id;
+    const game = h.instance.engine.games.get(gameId)!;
+    const mafiaUid = uids.find((u) => game.roles[u].team === 'mafia')!;
+    const townUid = uids.find((u) => game.roles[u].team === 'town')!;
+    const deadMafia = game.players.find((p) => p.user_id === mafiaUid)!;
+    deadMafia.is_alive = false;
+    const deadMafiaTok = tokens[uids.indexOf(mafiaUid)];
+
+    // Night phase (1 of 2 Mafia eliminated so match remains active)
+    h.advanceClock(20_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'role_reveal' },
+    });
+
+    const deadKill = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/games/${gameId}/night-action`,
+      { method: 'POST', token: deadMafiaTok, body: { action: 'kill', target_id: townUid } }
+    );
+    assert.equal(deadKill.status, 403);
+    assert.equal(deadKill.body.error.code, 'NOT_ALIVE');
+
+    const deadMafiaChat = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/games/${gameId}/messages`,
+      { method: 'POST', token: deadMafiaTok, body: { channel: 'mafia', body: 'leak' } }
+    );
+    assert.equal(deadMafiaChat.status, 403);
+    assert.equal(deadMafiaChat.body.error.code, 'INVALID_CHANNEL');
+
+    // Day phase: eliminated player cannot send day chat or vote, but CAN use dead chat
+    h.advanceClock(60_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'night' },
+    });
+    h.advanceClock(60_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'morning' },
+    });
+    const deadDayChat = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/games/${gameId}/messages`,
+      { method: 'POST', token: deadMafiaTok, body: { channel: 'day', body: 'spoil' } }
+    );
+    assert.equal(deadDayChat.status, 403);
+    assert.equal(deadDayChat.body.error.code, 'NOT_ALIVE');
+
+    const okDeadChat = await apiJson(h.baseUrl, `/api/games/${gameId}/messages`, {
+      method: 'POST',
+      token: deadMafiaTok,
+      body: { channel: 'dead', body: 'ghost lounge' },
+    });
+    assert.equal(okDeadChat.status, 200);
+
+    h.advanceClock(120_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'discussion' },
+    });
+    const deadVote = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      `/api/games/${gameId}/vote`,
+      { method: 'POST', token: deadMafiaTok, body: { target_id: townUid } }
+    );
+    assert.equal(deadVote.status, 403);
+    assert.equal(deadVote.body.error.code, 'NOT_ALIVE');
+  } finally {
+    await h.close();
+  }
+});
+
+test('17. WS X-Forwarded-For spoofing cannot bypass IP rate limit and perMessageDeflate is disabled', async () => {
+  const h = await startTestServer({
+    rateLimitPolicies: {
+      wsConnect: { windowMs: 60_000, maxPerIp: 2, maxPerUid: 20 },
+    },
+  });
+  try {
+    assert.equal(
+      (h.instance.wss.options as { perMessageDeflate?: boolean }).perMessageDeflate,
+      false
+    );
+
+    const openWithXff = (spoofedLeft: string) =>
+      new Promise<number>((resolve) => {
+        const ws = new WebSocket(h.wsUrl, [WS_SUBPROTOCOL, `${WS_BEARER_PREFIX}${TOK.host}`], {
+          headers: { 'x-forwarded-for': `${spoofedLeft}, 198.51.100.7` },
+        });
+        ws.on('open', () => {
+          ws.close();
+          resolve(101);
+        });
+        ws.on('unexpected-response', (_req, res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        ws.on('error', () => {
+          // handled by unexpected-response
+        });
+      });
+
+    assert.equal(await openWithXff('10.0.0.1'), 101);
+    assert.equal(await openWithXff('10.0.0.2'), 101);
+    // Rotating leftmost IP must still hit the 429 rate limit for rightmost hop 198.51.100.7
+    assert.equal(await openWithXff('10.0.0.3'), 429);
+  } finally {
+    await h.close();
+  }
+});
+
+test('18. Production mode rejects missing WS Origin, allows https://www.mafiag.me, and redacts health details', async () => {
+  const prodServer = await createMafiaServer({
+    isProduction: true,
+    mountFrontend: false,
+    verifyToken: mockVerifyToken,
+    enableTimers: false,
+    database: {
+      isConfigured: true,
+      providerName: 'supabase-mock',
+      verifyConnection: async () => ({
+        ok: false,
+        schemaReady: false,
+        provider: 'supabase-mock',
+        missingTables: ['mafia_users'],
+        error: 'internal postgres detail',
+      }),
+      ensureUser: async () => {
+        throw new Error('unused');
+      },
+      upsertUserProfile: async () => {
+        throw new Error('unused');
+      },
+      getUserProfileAndStats: async () => {
+        throw new Error('unused');
+      },
+      getLeaderboard: async () => [],
+      recordCompletedMatch: async () => ({
+        applied: true,
+        alreadyRecorded: false,
+        playersRecorded: 0,
+      }),
+    },
+  });
+
+  await new Promise<void>((resolve) => {
+    prodServer.server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = prodServer.server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const wsUrl = `ws://127.0.0.1:${addr.port}/ws`;
+
+  try {
+    // Missing Origin MUST be rejected in production WS upgrade
+    const missingOriginStatus = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(wsUrl, [WS_SUBPROTOCOL, `${WS_BEARER_PREFIX}${TOK.host}`]);
+      ws.on('open', () => {
+        ws.close();
+        resolve(101);
+      });
+      ws.on('unexpected-response', (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      ws.on('error', () => {});
+    });
+    assert.equal(missingOriginStatus, 403);
+
+    // Custom domain https://www.mafiag.me MUST be allowed on WS upgrade
+    const customDomainStatus = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(wsUrl, [WS_SUBPROTOCOL, `${WS_BEARER_PREFIX}${TOK.host}`], {
+        origin: 'https://www.mafiag.me',
+      });
+      ws.on('open', () => {
+        ws.close();
+        resolve(101);
+      });
+      ws.on('unexpected-response', (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      ws.on('error', () => {});
+    });
+    assert.equal(customDomainStatus, 101);
+
+    // /api/health hides missing_tables and database_issue in production and sends strict API CSP
+    const healthRes = await fetch(`${baseUrl}/api/health?check_db=1`, {
+      headers: { Origin: 'https://www.mafiag.me' },
+    });
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('access-control-allow-origin'), 'https://www.mafiag.me');
+    assert.equal(
+      healthRes.headers.get('content-security-policy'),
+      "default-src 'none'; frame-ancestors 'none'"
+    );
+    assert.equal(healthRes.headers.get('x-permitted-cross-domain-policies'), 'none');
+    const healthBody = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(healthBody.missing_tables, undefined);
+    assert.equal(healthBody.database_issue, undefined);
+  } finally {
+    await prodServer.close();
+  }
+});
+
+test('19. WebSocket inbound message flood closes socket with policy violation code 1008', async () => {
+  const h = await startTestServer();
+  try {
+    const closeCode = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(h.wsUrl, [WS_SUBPROTOCOL, `${WS_BEARER_PREFIX}${TOK.host}`]);
+      const timer = setTimeout(() => {
+        ws.terminate();
+        reject(new Error('Expected WS flood close within 3s'));
+      }, 3000);
+      ws.on('open', () => {
+        for (let i = 0; i < 25; i++) {
+          ws.send(JSON.stringify({ type: 'ping' }));
+        }
+      });
+      ws.on('close', (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+      ws.on('error', () => {});
+    });
+    assert.equal(closeCode, 1008);
+  } finally {
+    await h.close();
+  }
+});
+
+test('20. Unicode zero-width/bidi characters are stripped and chatMessage rate limit triggers 429', async () => {
+  const h = await startTestServer();
+  try {
+    const profRes = await apiJson<{ profile: { username: string } }>(
+      h.baseUrl,
+      '/api/profile',
+      {
+        method: 'POST',
+        token: TOK.host,
+        body: { username: 'A\u202E\u200Blex\uFEFF', avatar_id: 0 },
+      }
+    );
+    assert.equal(profRes.status, 200);
+    assert.equal(profRes.body.profile.username, 'Alex');
+
+    // Setup 5-player room and enter discussion
+    const tokens = [TOK.host, TOK.p2, TOK.p3, TOK.p4, TOK.p5];
+    const createRes = await apiJson<{ room: { id: string; code: string } }>(
+      h.baseUrl,
+      '/api/rooms',
+      { method: 'POST', token: TOK.host, body: { timer_preset: 'fast' } }
+    );
+    const { id: roomId, code } = createRes.body.room;
+    for (const tok of tokens.slice(1)) {
+      await apiJson(h.baseUrl, '/api/rooms/join', { method: 'POST', token: tok, body: { code } });
+      await apiJson(h.baseUrl, `/api/rooms/${roomId}/ready`, {
+        method: 'POST',
+        token: tok,
+        body: { is_ready: true },
+      });
+    }
+    const startRes = await apiJson<{ snapshot: ClientGameSnapshot }>(
+      h.baseUrl,
+      `/api/rooms/${roomId}/start`,
+      { method: 'POST', token: TOK.host }
+    );
+    const gameId = startRes.body.snapshot.game!.id;
+    const game = h.instance.engine.games.get(gameId)!;
+    // Keep everyone alive through role_reveal (15s fast timer) -> night -> morning -> discussion
+    game.players.forEach((p) => (p.is_alive = true));
+    h.advanceClock(20_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'role_reveal' },
+    });
+    h.advanceClock(60_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'night' },
+    });
+    h.advanceClock(60_000);
+    await apiJson(h.baseUrl, `/api/games/${gameId}/advance`, {
+      method: 'POST',
+      token: TOK.host,
+      body: { expected_phase: 'morning' },
+    });
+
+    const msgRes = await apiJson<{ message: { body: string } }>(
+      h.baseUrl,
+      `/api/games/${gameId}/messages`,
+      {
+        method: 'POST',
+        token: TOK.host,
+        body: { channel: 'day', body: 'hi\u202E\u200B there\uFEFF' },
+      }
+    );
+    assert.equal(msgRes.status, 200);
+    assert.equal(msgRes.body.message.body, 'hi there');
+
+    // Remaining 7 allowed messages succeed, 9th within 10s hits chatMessage 429
+    let hit429 = false;
+    for (let i = 0; i < 10; i++) {
+      const r = await apiJson(h.baseUrl, `/api/games/${gameId}/messages`, {
+        method: 'POST',
+        token: TOK.host,
+        body: { channel: 'day', body: `spam ${i}` },
+      });
+      if (r.status === 429) {
+        hit429 = true;
+        break;
+      }
+    }
+    assert.equal(hit429, true);
+  } finally {
+    await h.close();
+  }
+});
+
+test('21. joinRoom rejects expired rooms with ROOM_NOT_FOUND', async () => {
+  const h = await startTestServer();
+  try {
+    await apiJson(h.baseUrl, '/api/profile', {
+      method: 'POST',
+      token: TOK.host,
+      body: { username: 'HostExp', avatar_id: 0 },
+    });
+    await apiJson(h.baseUrl, '/api/profile', {
+      method: 'POST',
+      token: TOK.p2,
+      body: { username: 'LateJoin', avatar_id: 1 },
+    });
+    const createRes = await apiJson<{ room: { id: string; code: string } }>(
+      h.baseUrl,
+      '/api/rooms',
+      { method: 'POST', token: TOK.host, body: { timer_preset: 'fast' } }
+    );
+    const { code } = createRes.body.room;
+
+    // Advance clock past room expiry (2 hours + buffer)
+    h.advanceClock(3 * 60 * 60 * 1000);
+
+    const joinRes = await apiJson<{ error: { code: string } }>(
+      h.baseUrl,
+      '/api/rooms/join',
+      { method: 'POST', token: TOK.p2, body: { code } }
+    );
+    assert.equal(joinRes.status, 404);
+    assert.equal(joinRes.body.error.code, 'ROOM_NOT_FOUND');
+  } finally {
+    await h.close();
+  }
+});
+
+
 

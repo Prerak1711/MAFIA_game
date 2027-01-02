@@ -64,8 +64,10 @@ export class BotOrchestrator {
    * discussion, and voting phases without bypassing any server validation.
    */
   tickBots(): void {
+    const activeGameIds = new Set<string>();
     for (const game of this.engine.games.values()) {
       if (game.status !== 'playing') continue;
+      activeGameIds.add(game.id);
       const phaseKey = `${game.id}:${game.day_number}:${game.phase}`;
 
       if (game.phase === 'night') {
@@ -74,6 +76,21 @@ export class BotOrchestrator {
         this.runBotDiscussion(game, phaseKey);
       } else if (game.phase === 'voting') {
         this.runBotVoting(game, phaseKey);
+      }
+    }
+
+    if (this.actedPhaseKey.size > 0 || this.chatPhaseKey.size > 0) {
+      for (const key of this.actedPhaseKey.keys()) {
+        const gameId = key.slice(0, key.indexOf(':'));
+        if (!activeGameIds.has(gameId)) {
+          this.actedPhaseKey.delete(key);
+        }
+      }
+      for (const key of this.chatPhaseKey.keys()) {
+        const gameId = key.slice(0, key.indexOf(':'));
+        if (!activeGameIds.has(gameId)) {
+          this.chatPhaseKey.delete(key);
+        }
       }
     }
   }

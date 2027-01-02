@@ -46,3 +46,35 @@ test('sitemap has six URLs, 404 is noindex, internal links resolve', () => {
     for (const [, href] of source.matchAll(/href="(\/[^"]*)"/g)) assert.ok(valid.has(href), href);
   }
 });
+
+test('mafia-game-roles page has complete SEO, accurate schema, CTAs and single metadata tags', () => {
+  const html = read('public/mafia-game-roles.html');
+  assert.equal([...html.matchAll(/<title>/g)].length, 1);
+  assert.equal([...html.matchAll(/name="description"/g)].length, 1);
+  assert.equal([...html.matchAll(/rel="canonical"/g)].length, 1);
+  assert.equal([...html.matchAll(/<h1[\s>]/g)].length, 1);
+  assert.ok(html.includes('href="#main-content"'));
+  assert.ok(html.includes('id="main-content"'));
+  assert.ok(html.includes('Play Mafia G Free'));
+  assert.ok(html.includes('href="/play-mafia-online"'));
+  assert.match(html, /Police.*Detective/s);
+  assert.match(html, /cannot protect yourself/i);
+  assert.match(html, /cannot protect the same player two nights in a row/i);
+  assert.match(html, /Godfather.*Not Mafia/s);
+  assert.match(html, /does not include.*|Bodyguard, Serial Killer, or Vigilante roles\?/i);
+
+  const ldJson = JSON.parse(pick(html, /<script type="application\/ld\+json">(.*?)<\/script>/));
+  const types = ldJson['@graph'].map((node: { '@type': string }) => node['@type']);
+  assert.ok(types.includes('WebPage'));
+  assert.ok(types.includes('BreadcrumbList'));
+  assert.ok(types.includes('Article'));
+  assert.ok(types.includes('FAQPage'));
+
+  const faqNode = ldJson['@graph'].find((node: { '@type': string }) => node['@type'] === 'FAQPage');
+  assert.ok(faqNode.mainEntity.length >= 5);
+  for (const entry of faqNode.mainEntity) {
+    const escapedQ = entry.name.replace(/[&<>"']/g, (c: string) => `&#${c.charCodeAt(0)};`);
+    assert.ok(html.includes(`<summary>${escapedQ}</summary>`), `FAQ mismatch: ${entry.name}`);
+  }
+});
+

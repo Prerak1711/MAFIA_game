@@ -291,6 +291,7 @@ export class MafiaGameEngine {
   private joiningRooms = new Set<string>();
   private customRoleConfigRooms = new Set<string>();
   private roomExpiryMs: number;
+  private lastBucketPruneMs = 0;
   private callbacks: EngineCallbacks;
   private nowFn: () => number;
   private rng: () => number;
@@ -793,53 +794,83 @@ export class MafiaGameEngine {
       throw new MafiaError('INVALID_USERNAME', 'Create a profile first.');
     }
 
+    const now = this.nowFn();
     const code = rawCode.trim().toUpperCase();
     const room = Array.from(this.rooms.values()).find((r) => r.code === code);
-    if (!room) {
+    if (!room || this.isRoomExpired(room, now)) {
       this.recordFailedJoin(userId);
       throw new MafiaError('ROOM_NOT_FOUND', 'No room matches that 6-character code.');
     }
 
-    const members = this.roomMembers.get(room.id) ?? [];
-    const existingMember = members.find((m) => m.user_id === userId);
-    if (existingMember) {
-      existingMember.is_connected = true;
-      existingMember.last_seen = this.nowFn();
-      this.notifyRoom(room.id);
-      return room;
+    const roomId = room.id;
+    if (this.joiningRooms.has(roomId)) {
+      throw new MafiaError('ROOM_FULL', 'Room capacity is updating. Please try again.');
     }
 
-    if (room.status !== 'lobby') {
-      throw new MafiaError('WRONG_PHASE', 'This room already started a match.');
-    }
-    if (members.length >= MAX_PLAYERS) {
-      throw new MafiaError('ROOM_FULL', 'Room is full (maximum 15 players).');
-    }
+    this.joiningRooms.add(roomId);
+    try {
+      const currentRoom = this.rooms.get(roomId);
+      if (!currentRoom || this.isRoomExpired(currentRoom, now)) {
+        this.recordFailedJoin(userId);
+        throw new MafiaError('ROOM_NOT_FOUND', 'No room matches that 6-character code.');
+      }
 
-    // Leave any other room first
-    const otherRoom = this.findUserActiveRoom(userId);
-    if (otherRoom && otherRoom.id !== room.id) {
-      this.leaveRoom(otherRoom.id, userId);
-    }
+      const members = this.roomMembers.get(roomId) ?? [];
+      const existingMember = members.find((m) => m.user_id === userId);
+      if (existingMember) {
+        existingMember.is_connected = true;
+        existingMember.last_seen = now;
+        this.notifyRoom(roomId);
+        return currentRoom;
+      }
 
-    const now = this.nowFn();
-    members.push({
-      room_id: room.id,
-      user_id: userId,
-      username: profile.username,
-      avatar_id: profile.avatar_id,
-      is_bot: Boolean(profile.is_bot),
-      is_ready: Boolean(profile.is_bot),
-      is_connected: true,
-      last_seen: now,
-      joined_at: now,
-    });
-    this.roomMembers.set(room.id, members);
-    if (room.status === 'lobby' && !this.customRoleConfigRooms.has(room.id)) {
-      room.settings.role_config = getDefaultRoleConfig(members.length);
+      if (currentRoom.status !== 'lobby' || currentRoom.active_game_id !== null) {
+        throw new MafiaError('WRONG_PHASE', 'This room already started a match.');
+      }
+      if (members.length >= MAX_PLAYERS) {
+        throw new MafiaError('ROOM_FULL', 'Room is full (maximum 15 players).');
+      }
+
+      // Leave any other room only AFTER validating the destination room can be joined
+      const otherRoom = this.findUserActiveRoom(userId);
+      if (otherRoom && otherRoom.id !== roomId) {
+        this.leaveRoom(otherRoom.id, userId);
+      }
+
+      // Re-validate state and capacity atomically right before mutating members
+      const refreshedRoom = this.rooms.get(roomId);
+      const refreshedMembers = this.roomMembers.get(roomId) ?? [];
+      if (!refreshedRoom || this.isRoomExpired(refreshedRoom, now)) {
+        this.recordFailedJoin(userId);
+        throw new MafiaError('ROOM_NOT_FOUND', 'No room matches that 6-character code.');
+      }
+      if (refreshedRoom.status !== 'lobby' || refreshedRoom.active_game_id !== null) {
+        throw new MafiaError('WRONG_PHASE', 'This room already started a match.');
+      }
+      if (refreshedMembers.length >= MAX_PLAYERS) {
+        throw new MafiaError('ROOM_FULL', 'Room is full (maximum 15 players).');
+      }
+
+      refreshedMembers.push({
+        room_id: refreshedRoom.id,
+        user_id: userId,
+        username: profile.username,
+        avatar_id: profile.avatar_id,
+        is_bot: Boolean(profile.is_bot),
+        is_ready: Boolean(profile.is_bot),
+        is_connected: true,
+        last_seen: now,
+        joined_at: now,
+      });
+      this.roomMembers.set(refreshedRoom.id, refreshedMembers);
+      if (refreshedRoom.status === 'lobby' && !this.customRoleConfigRooms.has(refreshedRoom.id)) {
+        refreshedRoom.settings.role_config = getDefaultRoleConfig(refreshedMembers.length);
+      }
+      this.notifyRoom(refreshedRoom.id);
+      return refreshedRoom;
+    } finally {
+      this.joiningRooms.delete(roomId);
     }
-    this.notifyRoom(room.id);
-    return room;
   }
 
   leaveRoom(roomId: string, userId: string): void {
@@ -1200,10 +1231,17 @@ export class MafiaGameEngine {
     gameId: string,
     actorId: string,
     action: NightActionKind,
-    targetId: string
+    targetId: string,
+    expected?: { phase?: GamePhase; day?: number }
   ): void {
     const game = this.games.get(gameId);
     if (!game) throw new MafiaError('ROOM_NOT_FOUND');
+    if (expected?.phase && game.phase !== expected.phase) {
+      throw new MafiaError('WRONG_PHASE', 'Game phase has already changed.');
+    }
+    if (expected?.day !== undefined && game.day_number !== expected.day) {
+      throw new MafiaError('WRONG_PHASE', 'Game day has already changed.');
+    }
     if (game.phase !== 'night') {
       throw new MafiaError('WRONG_PHASE', 'Night actions are only allowed at night.');
     }
@@ -1292,9 +1330,20 @@ export class MafiaGameEngine {
     return eligible.every((p) => Boolean(game.night_actions[`${game.day_number}:${p.user_id}`]));
   }
 
-  castVote(gameId: string, voterId: string, targetId: string | null): void {
+  castVote(
+    gameId: string,
+    voterId: string,
+    targetId: string | null,
+    expected?: { phase?: GamePhase; day?: number }
+  ): void {
     const game = this.games.get(gameId);
     if (!game) throw new MafiaError('ROOM_NOT_FOUND');
+    if (expected?.phase && game.phase !== expected.phase) {
+      throw new MafiaError('WRONG_PHASE', 'Game phase has already changed.');
+    }
+    if (expected?.day !== undefined && game.day_number !== expected.day) {
+      throw new MafiaError('WRONG_PHASE', 'Game day has already changed.');
+    }
     if (game.phase !== 'voting') {
       throw new MafiaError('WRONG_PHASE', 'Voting is only open during the Voting phase.');
     }
@@ -1380,10 +1429,17 @@ export class MafiaGameEngine {
     gameId: string,
     senderId: string,
     channel: ChatChannel,
-    rawBody: string
+    rawBody: string,
+    expected?: { phase?: GamePhase; day?: number }
   ): ChatMessage {
     const game = this.games.get(gameId);
     if (!game) throw new MafiaError('ROOM_NOT_FOUND');
+    if (expected?.phase && game.phase !== expected.phase) {
+      throw new MafiaError('WRONG_PHASE', 'Game phase has already changed.');
+    }
+    if (expected?.day !== undefined && game.day_number !== expected.day) {
+      throw new MafiaError('WRONG_PHASE', 'Game day has already changed.');
+    }
     const player = game.players.find((p) => p.user_id === senderId);
     if (!player) throw new MafiaError('NOT_IN_ROOM');
 
@@ -1601,6 +1657,22 @@ export class MafiaGameEngine {
     for (const game of this.games.values()) {
       if (game.status === 'playing' && now >= game.phase_ends_at) {
         this.advancePhase(game.id, { expectedPhase: game.phase });
+      }
+    }
+
+    // Periodically prune expired rate-limit and failed-join buckets to bound memory
+    if (now - this.lastBucketPruneMs >= 60_000) {
+      this.lastBucketPruneMs = now;
+      const retentionMs = 10 * 60_000;
+      for (const [k, timestamps] of this.rateLimitBuckets.entries()) {
+        const recent = timestamps.filter((ts) => now - ts < retentionMs);
+        if (recent.length === 0) this.rateLimitBuckets.delete(k);
+        else this.rateLimitBuckets.set(k, recent);
+      }
+      for (const [k, timestamps] of this.failedJoinBuckets.entries()) {
+        const recent = timestamps.filter((ts) => now - ts < retentionMs);
+        if (recent.length === 0) this.failedJoinBuckets.delete(k);
+        else this.failedJoinBuckets.set(k, recent);
       }
     }
   }

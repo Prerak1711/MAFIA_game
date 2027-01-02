@@ -63,8 +63,10 @@ export function validateUsernameInput(raw: unknown): string {
   if (typeof raw !== 'string') {
     throw new MafiaError('INVALID_USERNAME', 'Username must be between 2 and 20 characters.');
   }
-  // Strip control characters and collapse surrounding whitespace
-  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  // Strip control characters, zero-width characters, and bidi overrides to prevent spoofing
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .trim();
   if (cleaned.length < 2 || cleaned.length > 20) {
     throw new MafiaError('INVALID_USERNAME', 'Username must be between 2 and 20 characters.');
   }
@@ -188,7 +190,9 @@ export function validateChatBodyInput(raw: unknown): string {
   if (typeof raw !== 'string') {
     throw new MafiaError('INVALID_TARGET', 'Message must be text.');
   }
-  const cleaned = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
+  const cleaned = raw
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .trim();
   if (cleaned.length === 0 || cleaned.length > 300) {
     throw new MafiaError('INVALID_TARGET', 'Message must be between 1 and 300 characters.');
   }
@@ -201,6 +205,14 @@ export function validateExpectedPhase(raw: unknown): GamePhase | undefined {
     throw new MafiaError('WRONG_PHASE', 'Invalid expected game phase.');
   }
   return raw as GamePhase;
+}
+
+export function validateExpectedDay(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 200) {
+    throw new MafiaError('WRONG_PHASE', 'Invalid expected game day.');
+  }
+  return raw;
 }
 
 export function validateReactionInput(

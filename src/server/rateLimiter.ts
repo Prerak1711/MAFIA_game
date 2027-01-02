@@ -139,6 +139,12 @@ export const RATE_LIMIT_POLICIES = {
     maxPerIp: 30,
     message: 'Too many game actions in a short time.',
   },
+  chatMessage: {
+    windowMs: 10_000,
+    maxPerUid: 8,
+    maxPerIp: 20,
+    message: 'You are sending messages too quickly. Please pause for a moment.',
+  },
   gameAdvance: {
     windowMs: 15_000,
     maxPerUid: 6,
