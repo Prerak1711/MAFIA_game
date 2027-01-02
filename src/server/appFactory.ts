@@ -1321,6 +1321,21 @@ export async function createMafiaServer(
         server: { middlewareMode: true, hmr: false },
         appType: 'spa',
       });
+      app.get('/how-to-play', (_req, res) => {
+        res.redirect(308, '/how-to-play-mafia');
+      });
+      app.get(['/how-to-play-mafia', '/how-to-play-mafia/'], async (req, res, next) => {
+        try {
+          const entryPath = path.resolve(process.cwd(), 'how-to-play-mafia.html');
+          if (!fs.existsSync(entryPath)) return next();
+          const rawHtml = fs.readFileSync(entryPath, 'utf8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+          res.status(200).set({ 'Content-Type': 'text/html' }).end(transformed);
+        } catch (err) {
+          vite.ssrFixStacktrace(err as Error);
+          next(err);
+        }
+      });
       app.use(vite.middlewares);
     } else {
       const distDir = path.resolve(process.cwd(), 'dist');

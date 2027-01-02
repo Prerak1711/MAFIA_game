@@ -1,0 +1,147 @@
+/* How to Play MafiaG — Cinematic Noir & Motion Utilities (compositor-only) */
+
+@keyframes htpHeroSettle {
+  0% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes htpHeadlineRise {
+  0% {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes htpEmberFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  18% {
+    opacity: 0.65;
+  }
+  80% {
+    opacity: 0.4;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--drift-x, 18px), -140px, 0);
+  }
+}
+
+@keyframes htpPanelFade {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.htp-hero-bg {
+  animation: htpHeroSettle 14s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform;
+}
+
+.htp-headline-enter {
+  animation: htpHeadlineRise 700ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.htp-headline-enter-delay-1 {
+  animation: htpHeadlineRise 700ms cubic-bezier(0.16, 1, 0.3, 1) 120ms both;
+}
+
+.htp-headline-enter-delay-2 {
+  animation: htpHeadlineRise 700ms cubic-bezier(0.16, 1, 0.3, 1) 240ms both;
+}
+
+.htp-headline-enter-delay-3 {
+  animation: htpHeadlineRise 700ms cubic-bezier(0.16, 1, 0.3, 1) 340ms both;
+}
+
+.htp-panel-swap {
+  animation: htpPanelFade 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.htp-particle {
+  position: absolute;
+  bottom: -10px;
+  border-radius: 9999px;
+  pointer-events: none;
+  animation: htpEmberFloat var(--dur, 11s) linear var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.htp-reveal {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: opacity 650ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 650ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.htp-reveal.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Smooth noir film grain overlay (subtle, non-blocking) */
+.htp-vignette {
+  background: radial-gradient(circle at 65% 42%, transparent 0%, rgba(14, 14, 17, 0.45) 56%, rgba(14, 14, 17, 0.94) 100%);
+}
+
+.htp-hero-scrim {
+  background:
+    linear-gradient(90deg, rgba(14, 14, 17, 0.95) 0%, rgba(14, 14, 17, 0.78) 44%, rgba(14, 14, 17, 0.34) 76%, rgba(14, 14, 17, 0.58) 100%),
+    linear-gradient(180deg, rgba(14, 14, 17, 0.62) 0%, transparent 24%, transparent 66%, #0E0E11 100%);
+}
+
+/* Accessible accordion smoothness via CSS grid rows */
+.htp-accordion-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.htp-accordion-body[data-open='true'] {
+  grid-template-rows: 1fr;
+}
+
+.htp-accordion-inner {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .htp-hero-bg,
+  .htp-headline-enter,
+  .htp-headline-enter-delay-1,
+  .htp-headline-enter-delay-2,
+  .htp-headline-enter-delay-3,
+  .htp-panel-swap,
+  .htp-particle {
+    animation: none !important;
+  }
+
+  .htp-reveal {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+
+  .htp-accordion-body {
+    transition: none !important;
+  }
+
+  .htp-particle {
+    display: none;
+  }
+}

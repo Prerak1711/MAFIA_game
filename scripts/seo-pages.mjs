@@ -260,7 +260,172 @@ ${head}
 </body></html>
 `;
 
+const howToPlayFaq = [
+  {
+    q: 'What is Mafia G?',
+    a: 'Mafia G is a free, browser-based online multiplayer Mafia game (social deduction party game). The server secretly assigns roles, enforces every rule, manages timed night and day phases, and hosts role-gated text and optional voice chat—no download or moderator required.',
+  },
+  {
+    q: 'How many players can play?',
+    a: 'Rooms support 5 to 15 players. At least 5 players are required to start a match, and the host can add bots to practice solo or fill open seats.',
+  },
+  {
+    q: 'How do I create a room?',
+    a: 'Click Enter the Game, sign in with Google, choose Create Room, pick Fast, Normal, or Slow timers and Private or Public visibility, and adjust Mafia, Doctor, Detective, or optional Jester settings before starting.',
+  },
+  {
+    q: 'How do I join a room?',
+    a: 'Signed-in players can choose Join Room and enter a friend’s 6-character code, click a direct invite link (?join=CODE), or pick an open seat in Browse Rooms for public lobbies. Guests can immediately practice in the Quick Solo Lobby with bots.',
+  },
+  {
+    q: 'How are roles assigned?',
+    a: 'When the host starts the match, the server shuffles and assigns roles randomly using a cryptographically secure generator. Each player receives only their own secret card privately on their device.',
+  },
+  {
+    q: 'What happens during the night?',
+    a: 'Mafia members whisper privately and vote on one living target to eliminate. The Detective investigates one living player and privately receives Mafia or Not Mafia (with the Godfather reading as Not Mafia). The Doctor protects one other living player without self-saving or repeating consecutive nights.',
+  },
+  {
+    q: 'How does voting work?',
+    a: 'During Voting, every living player votes for a living suspect or chooses Skip. You may switch your vote until time runs out or everyone votes. Elimination requires a strict plurality—ties and skips spare everyone. Voted-out players always have their role revealed.',
+  },
+  {
+    q: 'How do I win?',
+    a: 'Town wins when every Mafia member (including the Godfather) is eliminated. Mafia wins when living Mafia equal or outnumber living Town players. If the optional Jester is enabled, the Jester wins individually only by being eliminated via daytime vote, and the main match then continues.',
+  },
+  {
+    q: 'Can I play with friends?',
+    a: 'Yes. Create a Private room so strangers cannot discover it in Browse Rooms, then share your 6-character room code or direct invite link with 5 to 15 friends.',
+  },
+  {
+    q: 'Is voice chat available?',
+    a: 'Yes—when LiveKit voice chat is enabled on the server, Mafia G provides phase-aware voice channels: Lobby voice before start, Mafia-only voice at night, separate living Town and Dead Shadow Lounge channels by day, silence during reveals, and a Post-Match Lounge at game over.',
+  },
+];
+
 for (const [slug, page] of Object.entries(pages)) {
+  if (slug === 'how-to-play-mafia') {
+    const stalePublicPath = 'public/how-to-play-mafia.html';
+    if (fs.existsSync(stalePublicPath)) fs.unlinkSync(stalePublicPath);
+
+    const url = `${site}/${slug}`;
+    const fullTitle = "How to Play Mafia G – Rules, Roles & Beginner's Guide";
+    const desc =
+      'Learn how to play Mafia G, discover secret roles, understand game phases and master your strategy. Gather your friends and enter the ultimate social deduction game.';
+    const ld = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'WebPage',
+          '@id': url,
+          url,
+          name: fullTitle,
+          description: desc,
+          isPartOf: { '@id': `${site}/#website` },
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            ['Home', `${site}/`],
+            ['How to play Mafia', url],
+          ].map(([name, item], i) => ({ '@type': 'ListItem', position: i + 1, name, item })),
+        },
+        {
+          '@type': 'Article',
+          '@id': `${url}#article`,
+          headline: fullTitle,
+          description: desc,
+          url,
+          image: `${site}/og-image.jpg`,
+          mainEntityOfPage: { '@id': url },
+          author: { '@type': 'Organization', name: 'MafiaG', url: `${site}/` },
+          publisher: { '@type': 'Organization', name: 'MafiaG', url: `${site}/` },
+        },
+        {
+          '@type': 'FAQPage',
+          '@id': `${url}#faq`,
+          mainEntity: howToPlayFaq.map((item) => ({
+            '@type': 'Question',
+            name: item.q,
+            acceptedAnswer: { '@type': 'Answer', text: item.a },
+          })),
+        },
+      ],
+    };
+
+    const og = [
+      ['og:type', 'article'],
+      ['og:site_name', 'MafiaG'],
+      ['og:image:width', '1200'],
+      ['og:image:height', '630'],
+      ['og:image:alt', 'Mafia G noir alleyway key artwork'],
+      ['og:title', fullTitle],
+      ['og:description', desc],
+      ['og:url', url],
+      ['og:image', `${site}/og-image.jpg`],
+    ]
+      .map(([k, v]) => `<meta property="${k}" content="${esc(v)}">`)
+      .join('\n');
+
+    const rootHtml = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(fullTitle)}</title>
+<meta name="description" content="${esc(desc)}">
+<link rel="canonical" href="${esc(url)}">
+${og}
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${esc(fullTitle)}">
+<meta name="twitter:description" content="${esc(desc)}">
+<meta name="twitter:image" content="${site}/og-image.jpg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Oswald:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+<script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>
+</head>
+<body style="background:#0E0E11;color:#F2F2F2;margin:0;font-family:'Plus Jakarta Sans',system-ui,sans-serif;">
+<div id="root">
+<main id="main-content" style="max-width:780px;margin:0 auto;padding:48px 20px;">
+<nav aria-label="Breadcrumb"><a href="/" style="color:#F1D98C;">Home</a> / How to play Mafia</nav>
+<h1>Trust No One. Suspect Everyone. — How to Play Mafia G</h1>
+<p>One city. Hidden identities. Impossible decisions. Mafia G is a free browser social deduction game for 5–15 players where the server deals secret roles, runs every timed phase, and hosts role-gated text and optional voice chat.</p>
+<p><a href="/?autostart=1" rel="nofollow">Enter the Game</a></p>
+<h2>Roles in Mafia G</h2>
+<ul>
+<li><strong>Godfather:</strong> Leads the Mafia team when 2 or more Mafia play, breaks night-target ties, and reads as Not Mafia to the Detective.</li>
+<li><strong>Mafia:</strong> Coordinates privately at night to eliminate one living player and reads as Mafia under investigation.</li>
+<li><strong>Detective (Police / Cop):</strong> Investigates one living player each night and privately receives Mafia or Not Mafia.</li>
+<li><strong>Doctor:</strong> Protects one other living player each night (no self-save and no consecutive repeat).</li>
+<li><strong>Civilian:</strong> Uses conversation, alibis, and voting memory to unmask the Mafia.</li>
+<li><strong>Jester (Optional):</strong> Neutral wildcard turned off by default. Wins individually only when voted out during the day. The match then carries on for Town and Mafia.</li>
+</ul>
+<h2>The Eight Game Phases</h2>
+<ol>
+<li>Lobby (5–15 players, Private or Public room, Fast/Normal/Slow timers)</li>
+<li>Role Reveal</li>
+<li>Night</li>
+<li>Dawn</li>
+<li>Discussion</li>
+<li>Voting (strict plurality; ties and skips spare everyone)</li>
+<li>Elimination (daytime vote-outs always reveal roles)</li>
+<li>Game Over</li>
+</ol>
+<h2>Frequently Asked Questions</h2>
+${howToPlayFaq.map((item) => `<h3>${esc(item.q)}</h3><p>${esc(item.a)}</p>`).join('\n')}
+<nav aria-label="Guides">${links}</nav>
+</main>
+</div>
+<script type="module" src="/src/how-to-play-main.tsx"></script>
+</body>
+</html>
+`;
+    fs.writeFileSync(`${slug}.html`, rootHtml);
+    continue;
+  }
+
   const url = `${site}/${slug}`;
   const full = `${page.title} | MafiaG`;
   const heading = page.displayH1 ?? page.h1;
@@ -328,3 +493,4 @@ fs.writeFileSync('public/sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>
 ${['', ...Object.keys(pages)].map((s) => `  <url>\n    <loc>${site}/${s}</loc>\n  </url>`).join('\n')}
 </urlset>
 `);
+

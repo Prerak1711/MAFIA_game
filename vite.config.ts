@@ -12,6 +12,12 @@ export default defineConfig(({ mode }) => ({
     minify: 'esbuild',
     cssMinify: true,
     target: 'es2020',
+    rollupOptions: {
+      input: {
+        main: 'index.html',
+        howToPlay: 'how-to-play-mafia.html',
+      },
+    },
   },
   esbuild:
     mode === 'production'

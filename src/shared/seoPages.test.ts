@@ -9,7 +9,9 @@ const root = path.resolve(import.meta.dirname, '../..');
 execFileSync('node', ['scripts/seo-pages.mjs'], { cwd: root });
 const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
 const slugs = ['play-mafia-online', 'mafia-game-with-friends', 'how-to-play-mafia', 'mafia-game-roles', 'online-social-deduction-games'];
-const pages = slugs.map((slug) => ({ slug, html: read(`public/${slug}.html`) }));
+const readPage = (slug: string) =>
+  slug === 'how-to-play-mafia' ? read(`${slug}.html`) : read(`public/${slug}.html`);
+const pages = slugs.map((slug) => ({ slug, html: readPage(slug) }));
 const pick = (html: string, re: RegExp) => html.match(re)?.[1] ?? assert.fail(`missing ${re}`);
 
 test('five pages have unique titles, descriptions and correct canonicals', () => {
@@ -26,7 +28,7 @@ test('role guide and FAQ describe six roles, Jester and sign-in accurately', () 
     assert.ok(guide.includes(`<h3>${role}</h3>`), role);
   }
   assert.match(guide, /optional role.*daytime vote\. Dying at night does not count/);
-  assert.match(read('public/how-to-play-mafia.html'), /voted out during the day\. The match then carries on/);
+  assert.match(readPage('how-to-play-mafia'), /voted out during the day\. The match then carries on/);
   assert.match(read('public/play-mafia-online.html'), /Online rooms require Google sign-in/);
   assert.match(read('public/play-mafia-online.html'), /Sign in, open Browse Rooms/);
   const faq = FAQ_ITEMS.map((item) => item.answer).join(' ');
@@ -40,11 +42,29 @@ test('sitemap has six URLs, 404 is noindex, internal links resolve', () => {
   assert.equal(locs.length, 6);
   const notFound = read('public/404.html');
   assert.match(notFound, /name="robots" content="noindex"/);
-  const valid = new Set(['/', ...slugs.map((s) => `/${s}`), '/favicon.svg', '/seo.css']);
+  const valid = new Set(['/', '/?autostart=1', ...slugs.map((s) => `/${s}`), '/favicon.svg', '/seo.css']);
   const sources = [notFound, ...pages.map((p) => p.html), read('src/components/LandingSeoContent.tsx')];
   for (const source of sources) {
     for (const [, href] of source.matchAll(/href="(\/[^"]*)"/g)) assert.ok(valid.has(href), href);
   }
+});
+
+test('how-to-play-mafia entry mounts React app with full SEO metadata and no-JS fallback', () => {
+  const html = readPage('how-to-play-mafia');
+  assert.equal([...html.matchAll(/<title>/g)].length, 1);
+  assert.equal([...html.matchAll(/name="description"/g)].length, 1);
+  assert.equal([...html.matchAll(/rel="canonical"/g)].length, 1);
+  assert.equal([...html.matchAll(/<h1[\s>]/g)].length, 1);
+  assert.ok(html.includes('src="/src/how-to-play-main.tsx"'));
+  assert.ok(html.includes('id="root"'));
+  const ldJson = JSON.parse(pick(html, /<script type="application\/ld\+json">(.*?)<\/script>/));
+  const types = ldJson['@graph'].map((node: { '@type': string }) => node['@type']);
+  assert.ok(types.includes('WebPage'));
+  assert.ok(types.includes('BreadcrumbList'));
+  assert.ok(types.includes('Article'));
+  assert.ok(types.includes('FAQPage'));
+  const faqNode = ldJson['@graph'].find((node: { '@type': string }) => node['@type'] === 'FAQPage');
+  assert.ok(faqNode.mainEntity.length >= 10);
 });
 
 test('mafia-game-roles page has complete SEO, accurate schema, CTAs and single metadata tags', () => {
